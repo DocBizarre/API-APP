@@ -162,21 +162,7 @@ def _worker(update_info, install_dir, on_progress, on_done, on_error):
         launcher_exe = install_dir / "EMS_Launcher.exe"
         batch_path = tmp_root / "ems_apply_update.bat"
 
-        script = (
-            "@echo off\r\n"
-            "chcp 65001 > nul\r\n"
-            "echo Mise a jour EMS en cours, veuillez patienter...\r\n"
-            "timeout /t 3 /nobreak > nul\r\n"
-            f"xcopy /E /Y /I \"{tmp_dir}\\*\" \"{install_dir}\\\"\r\n"
-            "if %ERRORLEVEL% neq 0 (\r\n"
-            "    echo ERREUR lors de la copie des fichiers.\r\n"
-            "    pause\r\n"
-            "    exit /b 1\r\n"
-            ")\r\n"
-            f"rmdir /S /Q \"{tmp_dir}\"\r\n"
-            f"start \"\" \"{launcher_exe}\"\r\n"
-            "del \"%~f0\"\r\n"
-        )
+        script = build_apply_script(tmp_dir, install_dir, launcher_exe)
         batch_path.write_text(script, encoding="utf-8")
 
         if on_done:
@@ -186,6 +172,80 @@ def _worker(update_info, install_dir, on_progress, on_done, on_error):
         tmp_zip.unlink(missing_ok=True)
         if on_error:
             on_error(str(exc))
+
+
+# Script batch d'application de la mise a jour.
+#
+# Pieges rencontres en v2.0.1 ("Violation de partage" sur EMS_Launcher.exe) :
+#   - les .exe sont en PyInstaller --onefile : apres destroy(), le processus
+#     met plusieurs secondes a disparaitre (nettoyage du dossier _MEI,
+#     antivirus qui scanne l'exe) -> un delai fixe de 3 s ne suffit pas ;
+#   - une autre app EMS (ou un 2e launcher) encore ouverte verrouille son exe ;
+#   - xcopy s'arrete au premier fichier verrouille et laisse une installation
+#     a moitie a jour.
+# Donc : attendre que plus aucun EMS_*.exe ne tourne (avec possibilite de
+# forcer la fermeture), puis copier avec robocopy, qui reessaie chaque
+# fichier verrouille et copie tous les autres ; en cas d'echec, proposer de
+# recommencer au lieu d'abandonner.
+_APPLY_SCRIPT = r"""@echo off
+chcp 65001 > nul
+setlocal EnableExtensions
+set "SRC={src}"
+set "DST={dst}"
+set "LAUNCHER={launcher}"
+echo Mise a jour EMS en cours, veuillez patienter...
+
+:attente
+set /a N=0
+:attente_boucle
+tasklist /FI "IMAGENAME eq EMS_*" /NH 2>nul | find /I "EMS_" > nul
+if errorlevel 1 goto copie
+set /a N+=1
+if %N%==1 echo Attente de la fermeture des applications EMS...
+if %N% geq 20 goto forcer
+timeout /t 2 /nobreak > nul
+goto attente_boucle
+
+:forcer
+echo.
+echo Des applications EMS sont encore ouvertes :
+tasklist /FI "IMAGENAME eq EMS_*" /NH
+echo.
+echo Enregistrez votre travail puis fermez-les.
+choice /C RF /N /M "[R] Reessayer   [F] Forcer la fermeture : "
+if errorlevel 2 goto tuer
+goto attente
+:tuer
+taskkill /F /IM "EMS_*" > nul 2>&1
+timeout /t 3 /nobreak > nul
+
+:copie
+robocopy "%SRC%" "%DST%" /E /IS /IT /R:10 /W:2 /NP /NJH /NJS /NDL
+if %ERRORLEVEL% geq 8 goto echec
+
+rmdir /S /Q "%SRC%"
+echo Mise a jour terminee.
+start "" "%LAUNCHER%"
+(goto) 2>nul & del "%~f0"
+
+:echec
+echo.
+echo ERREUR lors de la copie des fichiers (fichier verrouille ?).
+echo Fermez toutes les applications EMS.
+choice /C RQ /N /M "[R] Reessayer   [Q] Quitter : "
+if errorlevel 2 exit /b 1
+goto attente
+"""
+
+
+def build_apply_script(src_dir, install_dir, launcher_exe) -> str:
+    """Contenu du .bat qui copie src_dir dans install_dir puis relance le launcher."""
+    script = _APPLY_SCRIPT.format(
+        src=str(src_dir).rstrip("\\"),
+        dst=str(install_dir).rstrip("\\"),
+        launcher=str(launcher_exe),
+    )
+    return script.replace("\r\n", "\n").replace("\n", "\r\n")
 
 
 def launch_batch_and_quit(batch_path: str, quit_callback: Callable) -> None:
