@@ -26,6 +26,7 @@ from ..models.affaire import Affaire
 from ..models.bon_commande import BonCommande
 from ..models.intention_achat import IntentionAchat
 from ..models.devis import Devis
+from ..models.packaging import Packaging
 
 # Serialize sequence generation within a single process (SQLite safety).
 _num_lock = threading.Lock()
@@ -135,6 +136,11 @@ def next_num_intention_achat(db: Session, device_prefix: str = "") -> str:
 def next_num_devis(db: Session, device_prefix: str = "") -> str:
     """Génère le prochain numéro de devis : DEV-AAAA-XXXX."""
     return _prochain_numero(db, Devis, "num_devis", "DEV", device_prefix)
+
+
+def next_num_packaging(db: Session, device_prefix: str = "") -> str:
+    """Génère le prochain numéro de bon de livraison (packaging) : BL-AAAA-XXXX."""
+    return _prochain_numero(db, Packaging, "num_bl", "BL", device_prefix)
 
 
 def next_num_affaire(db: Session, device_prefix: str = "") -> str:

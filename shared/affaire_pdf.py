@@ -1374,6 +1374,246 @@ table.montants tr.totals-row td {{ background: #eff6ff; font-weight: 700; font-s
 </html>"""
 
 
+def build_bon_livraison_html(packaging: dict, lignes: list, affaire: dict | None = None) -> str:
+    """Génère le HTML d'un bon de livraison NON chiffré (module Packaging).
+
+    Même mise en page que le bon de commande (en-tête, cadres Émetteur /
+    Client / Livraison, bandeau d'objet, tableau des lignes), sans prix ni
+    conditions générales : colonnes Référence / Désignation / N° de série /
+    Qté (+ Colis si renseigné), puis cadres de signature expéditeur /
+    réceptionnaire."""
+    try:
+        from ems_api.config import settings
+        entreprise = settings.ENTREPRISE
+    except ImportError:
+        entreprise = {
+            "nom": "EMERAUDE MOTEURS SYSTÈMES",
+            "forme_juridique": "SARL",
+            "capital": "50 000",
+            "adresse_1": "9 Rue d'Armorique – 35540 Miniac Morvan",
+            "adresse_2": "",
+            "tel": "02.99.19.01.99",
+            "email": "service.technique@emeraudemoteurs.com",
+            "rcs_ville": "Saint-Malo",
+            "rcs_numero": "431 976 729",
+            "tva": "FR 14 431 976 729",
+        }
+
+    def _e(key, default=""):
+        return entreprise.get(key) or default
+
+    def _box_lines(values):
+        return "".join(f'<div class="detail">{_esc(v)}</div>' for v in values if v)
+
+    num_bl = _g(packaging, "num_bl")
+
+    emetteur_lines = _box_lines([_e("adresse_1"), _e("adresse_2"),
+                                 _e("tel") and f"☎ {_e('tel')}"])
+    exp_nom, exp_email, exp_tel = (_g(packaging, "expediteur_nom"),
+                                   _g(packaging, "expediteur_email"),
+                                   _g(packaging, "expediteur_tel"))
+    expediteur_html = ""
+    if exp_nom or exp_email or exp_tel:
+        expediteur_html = f"""<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d1d9e0">
+      <div style="font-size:8pt;text-transform:uppercase;color:#6b7785;letter-spacing:.5px">Expédié par</div>
+      <div style="font-size:10pt;font-weight:600;color:#1e3a5f;margin-top:2px">{_esc(exp_nom) or '—'}</div>
+      {_box_lines([exp_email and f"✉ {exp_email}", exp_tel and f"☎ {exp_tel}"])}
+    </div>"""
+
+    client_nom = _g(affaire, "client_nom")
+    num_cmd_client = _g(affaire, "num_commande_client")
+    navire = _g(affaire, "navire_machine")
+    client_lines = _box_lines([
+        num_cmd_client and f"Votre commande : {num_cmd_client}",
+        navire and f"Navire / machine : {navire}",
+    ])
+
+    dest_cp_ville = " ".join(v for v in [_g(packaging, "destinataire_code_postal"),
+                                         _g(packaging, "destinataire_ville")] if v)
+    dest_contact = _g(packaging, "destinataire_contact")
+    dest_lines = _box_lines([
+        _g(packaging, "destinataire_rue"), dest_cp_ville, _g(packaging, "destinataire_pays"),
+        dest_contact and f"Contact : {dest_contact}",
+        _g(packaging, "destinataire_tel") and f"☎ {_g(packaging, 'destinataire_tel')}",
+        _g(packaging, "destinataire_email") and f"✉ {_g(packaging, 'destinataire_email')}",
+    ])
+
+    num_affaire = _g(affaire, "num_affaire")
+    nom_projet = _g(affaire, "nom_projet")
+    nb_colis = int(_g(packaging, "nb_colis", 0) or 0)
+    objet_fields = [
+        ("Affaire", (num_affaire or "—") + (f" — {nom_projet}" if nom_projet else "")),
+        ("Date d'expédition", _g(packaging, "date_expedition")),
+        ("Livraison prévue", _g(packaging, "date_livraison_prevue")),
+        ("Transporteur", _g(packaging, "transporteur")),
+        ("N° de suivi", _g(packaging, "num_suivi")),
+        ("Nombre de colis", str(nb_colis) if nb_colis else ""),
+        ("Poids total", _g(packaging, "poids_total")),
+        ("Dimensions", _g(packaging, "dimensions")),
+    ]
+    objet_html = "".join(
+        f'<div><label>{_esc(lbl)}</label><div class="val">{_esc(val)}</div></div>'
+        for i, (lbl, val) in enumerate(objet_fields) if val or i == 0
+    )
+
+    avec_colis = any(_g(l, "colis") for l in lignes)
+    rows = ""
+    total_qte = 0.0
+    for l in lignes:
+        qte = float(_g(l, "quantite", 0) or 0)
+        total_qte += qte
+        ns = _g(l, "num_serie")
+        rows += f"""<tr>
+            <td>{_esc(_g(l, "reference"))}</td>
+            <td>{_esc(_g(l, "libelle"))}</td>
+            <td style="font-family:Consolas,'Courier New',monospace;font-size:9pt">{_esc(ns) or '<span style="color:#9ca3af">—</span>'}</td>
+            <td style="text-align:center">{qte:g}</td>
+            {f'<td style="text-align:center">{_esc(_g(l, "colis"))}</td>' if avec_colis else ''}
+          </tr>"""
+    if not rows:
+        rows = f'<tr><td colspan="{5 if avec_colis else 4}" style="text-align:center;color:#9ca3af;padding:18px">Aucun article</td></tr>'
+    w = ("18%", "40%", "22%", "10%", "10%") if avec_colis else ("20%", "45%", "25%", "10%")
+
+    observations = _g(packaging, "observations")
+    date_emission = datetime.now().strftime("%d/%m/%Y")
+    logo_uri = _logo_data_uri()
+    logo_html = (f'<img src="{logo_uri}" alt="{_esc(_e("nom"))}" style="max-width:240px;max-height:110px;">'
+                 if logo_uri else f'<div style="font-size:20px;font-weight:bold;color:#002b5c">{_esc(_e("nom"))}</div>')
+
+    return f"""<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<style>
+@page {{
+  size: A4;
+  margin: 12mm 10mm 18mm 10mm;
+  @bottom-left {{ content: "Bon de livraison — {_esc(num_bl)}"; font-size: 8pt; color: #6b7785; }}
+  @bottom-right {{ content: "Page " counter(page) " / " counter(pages); font-size: 8pt; color: #6b7785; }}
+}}
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+body {{ font-family: Arial, sans-serif; font-size: 10pt; color: #1a2a3a; }}
+.header {{ display: flex; justify-content: space-between; align-items: flex-start;
+           margin-bottom: 20px; border-bottom: 3px solid #002b5c; padding-bottom: 14px; }}
+.doc-title {{ font-size: 18pt; font-weight: bold; color: #002b5c; text-transform: uppercase; }}
+.ref-box {{ background: #002b5c; color: #fff; padding: 8px 16px; border-radius: 6px; text-align: right; }}
+.ref-box .ref-label {{ font-size: 8pt; opacity: .8; }}
+.ref-box .ref-num {{ font-size: 13pt; font-weight: bold; }}
+.parties {{ display: flex; gap: 12px; margin-bottom: 16px; }}
+.party-box {{ flex: 1; min-width: 0; border: 1px solid #d1d9e0; border-radius: 6px; padding: 10px 12px; }}
+.party-box h3 {{ font-size: 8pt; text-transform: uppercase; color: #6b7785; letter-spacing: .5px; margin-bottom: 6px; }}
+.party-box .name {{ font-size: 11pt; font-weight: bold; color: #002b5c; }}
+.detail {{ font-size: 9pt; color: #4b5563; margin-top: 3px; }}
+.objet-box {{ background: #f8faff; border: 1px solid #bfdbfe; border-radius: 6px;
+              padding: 10px 14px; margin-bottom: 16px; display: flex; gap: 12px 40px; flex-wrap: wrap; }}
+.objet-box label {{ font-size: 8pt; text-transform: uppercase; color: #6b7785; letter-spacing: .5px; display: block; }}
+.objet-box .val {{ font-size: 10.5pt; font-weight: 600; color: #1e3a5f; margin-top: 3px; }}
+table.montants {{ width: 100%; border-collapse: collapse; margin-bottom: 16px; }}
+table.montants thead {{ display: table-header-group; }}
+table.montants th {{ background: #002b5c; color: #fff; padding: 7px 10px; font-size: 9pt; font-weight: 600; text-align: left; }}
+table.montants td {{ padding: 8px 10px; border-bottom: 1px solid #e5eaf0; }}
+table.montants tr {{ break-inside: avoid; }}
+table.montants tr.totals-row td {{ background: #eff6ff; font-weight: 700; font-size: 11pt; border-bottom: none; border-top: 2px solid #002b5c; }}
+.conditions-box {{ border: 1px solid #d1d9e0; border-radius: 6px; padding: 10px 14px; margin-bottom: 16px; }}
+.conditions-box h4 {{ font-size: 8pt; text-transform: uppercase; color: #6b7785; letter-spacing: .5px; margin-bottom: 6px; }}
+.signatures {{ display: flex; gap: 12px; break-inside: avoid; page-break-inside: avoid; }}
+.sign-box {{ flex: 1; border: 1px solid #d1d9e0; border-radius: 6px; padding: 10px 12px; min-height: 120px; }}
+.sign-box h3 {{ font-size: 8pt; text-transform: uppercase; color: #6b7785; letter-spacing: .5px; margin-bottom: 8px; }}
+.sign-line {{ font-size: 9pt; color: #4b5563; margin-top: 10px; border-bottom: 1px dotted #9ca3af; padding-bottom: 2px; }}
+.mention {{ font-size: 8pt; color: #6b7785; font-style: italic; margin-top: 8px; }}
+</style>
+</head>
+<body>
+
+  <div class="header">
+    <div>
+      {logo_html}
+    </div>
+    <div style="text-align:right">
+      <div class="doc-title">Bon de livraison</div>
+      <div style="margin-top:10px" class="ref-box">
+        <div class="ref-label">N° Bon de livraison</div>
+        <div class="ref-num">{_esc(num_bl)}</div>
+      </div>
+      <div style="margin-top:6px;font-size:9pt;color:#6b7785">Émis le {_esc(date_emission)}</div>
+    </div>
+  </div>
+
+  <div class="parties">
+    <div class="party-box">
+      <h3>Expéditeur</h3>
+      <div class="name">{_esc(_e("nom"))}</div>
+      {emetteur_lines}
+      {expediteur_html}
+    </div>
+    <div class="party-box">
+      <h3>Client</h3>
+      <div class="name">{_esc(client_nom or '—')}</div>
+      {client_lines}
+    </div>
+    <div class="party-box">
+      <h3>Livraison</h3>
+      <div class="name">{_esc(_g(packaging, "destinataire_nom") or '—')}</div>
+      {dest_lines}
+    </div>
+  </div>
+
+  <div class="objet-box">
+    {objet_html}
+  </div>
+
+  <table class="montants">
+    <thead>
+      <tr>
+        <th style="width:{w[0]}">Référence</th>
+        <th style="width:{w[1]}">Désignation</th>
+        <th style="width:{w[2]}">N° de série</th>
+        <th style="width:{w[3]};text-align:center">Qté</th>
+        {f'<th style="width:{w[4]};text-align:center">Colis</th>' if avec_colis else ''}
+      </tr>
+    </thead>
+    <tbody>
+      {rows}
+      <tr class="totals-row">
+        <td colspan="3">{len(lignes)} ligne{'s' if len(lignes) > 1 else ''} — quantité totale</td>
+        <td style="text-align:center">{total_qte:g}</td>
+        {'<td></td>' if avec_colis else ''}
+      </tr>
+    </tbody>
+  </table>
+
+  {f'''<div class="conditions-box">
+    <h4>Observations</h4>
+    <div style="font-size:10pt;white-space:pre-wrap">{_esc(observations)}</div>
+  </div>''' if observations else ''}
+
+  <div class="signatures">
+    <div class="sign-box">
+      <h3>Expéditeur — {_esc(_e("nom"))}</h3>
+      <div class="sign-line">Nom : {_esc(exp_nom)}</div>
+      <div class="sign-line">Date : {_esc(_g(packaging, "date_expedition"))}</div>
+      <div class="sign-line">Signature :</div>
+    </div>
+    <div class="sign-box">
+      <h3>Réceptionnaire</h3>
+      <div class="sign-line">Nom :</div>
+      <div class="sign-line">Date de réception :</div>
+      <div class="sign-line">Signature et cachet :</div>
+      <div class="mention">Réserves éventuelles à porter ci-dessus et à confirmer au transporteur
+        par lettre recommandée sous 3 jours (art. L.133-3 du Code de commerce).</div>
+    </div>
+  </div>
+
+  <div style="margin-top:14px;font-size:8pt;color:#6b7785;text-align:center">
+    {_esc(_e('nom', 'EMERAUDE MOTEURS SYSTEMES'))} – {_esc(_e('forme_juridique', 'SARL'))} au capital de {_esc(_e('capital', '50 000'))} € –
+    {_esc(_e('adresse_1'))}<br>
+    RCS {_esc(_e('rcs_ville', 'Saint-Malo'))} {_esc(_e('rcs_numero', '431 976 729'))} – TVA intracommunautaire {_esc(_e('tva'))}
+  </div>
+
+</body>
+</html>"""
+
+
 _IA_LABELS = {
     "fr": {
         "titre": "Intention d'achat", "emetteur": "Émetteur", "fournisseur": "Fournisseur",

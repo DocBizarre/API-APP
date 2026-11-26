@@ -754,6 +754,9 @@ select.form-control:not([multiple]){appearance:none;padding-right:28px;backgroun
       <div class="nav-item" data-view="achats" onclick="showAchatsGlobal()">
         Achats
       </div>
+      <div class="nav-item" data-view="packaging" onclick="showPackagingGlobal()">
+        Packaging
+      </div>
       <div class="nav-item" data-view="templates" onclick="showTemplates()">
         Modèles
       </div>
@@ -966,6 +969,11 @@ let state = {
   bcPageSize: 25,
   bcSortCol: 'num_bc',
   bcSortDir: 'desc',
+  // Vue packaging (bons de livraison)
+  packagings: [],
+  packFilterAffaireId: null,
+  packFilter: 'all',
+  packSearch: '',
   // Vue liste intentions d'achat
   iaListData: [],
   iaSearch: '',
@@ -1052,6 +1060,7 @@ function _pushNavState() {
     view: state.view,
     currentId: state.currentId,
     achatsFilterAffaireId: state.achatsFilterAffaireId,
+    packFilterAffaireId: state.packFilterAffaireId,
   };
   if (!_navInitialized) {
     _navInitialized = true;
@@ -1067,6 +1076,7 @@ window.addEventListener('popstate', (e) => {
     if (s.view === 'detail' && s.currentId) loadAffaire(s.currentId);
     else if (s.view === 'list') showAffaireList();
     else if (s.view === 'achats') showAchatsGlobal(s.achatsFilterAffaireId);
+    else if (s.view === 'packaging') showPackagingGlobal(s.packFilterAffaireId);
     else if (s.view === 'facturation') showFacturationGlobale();
     else if (s.view === 'planning') showPlanning();
     else if (s.view === 'templates') showTemplates();
@@ -3324,8 +3334,16 @@ function renderAffaireDetail() {
         <button onclick="window.print()">🖨 Imprimer cette page</button>
       </div>
     </div>
+    <div class="topbar-dropdown no-print">
+      <button class="topbar-btn" onclick="toggleTopbarMenu(event,'affaire-pack-menu')" title="Bons de livraison (non chiffrés) de l'affaire">📦 Packaging<span id="affaire-pack-count"></span> ▾</button>
+      <div class="topbar-menu" id="affaire-pack-menu">
+        <button onclick="openPackagingModal(null, state.currentId)" title="Nouveau bon de livraison pré-rempli avec la livraison et les composants sérialisés de l'affaire">+ Nouveau bon de livraison</button>
+        <button onclick="showPackagingGlobal(state.currentId)">📋 Bons de livraison de l'affaire</button>
+      </div>
+    </div>
     <button class="topbar-btn no-print" onclick="openEditModal()">✏️ Modifier</button>
     <button class="topbar-btn danger no-print" onclick="deleteAffaire()">🗑 Supprimer</button>`;
+  _refreshPackagingCount();
 
   document.getElementById('content').innerHTML = `
   <!-- Header info -->
@@ -8802,6 +8820,509 @@ async function generateBonCommandePdf(bcId) {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = origText; }
   }
+}
+
+/* ═══════════════════════════════════════════════
+   PACKAGING — bons de livraison non chiffrés rattachés à une affaire
+   (API /packagings). Les composants sérialisés de l'affaire (chapitres avec
+   n° de série, moteurs du Parc liés et leurs sous-ensembles) sont repris
+   automatiquement : GET /packagings/composants-affaire/{affaire_id}.
+═══════════════════════════════════════════════ */
+const PACK_STATUTS = ['Brouillon', 'Prêt à expédier', 'Expédié', 'Livré', 'Annulé'];
+const PACK_STATUT_STYLES = {
+  'Brouillon':       ['#f3f4f6', '#4b5563', '#6b7280'],
+  'Prêt à expédier': ['#fef3c7', '#92400e', '#d97706'],
+  'Expédié':         ['#dbeafe', '#1d4ed8', '#2563eb'],
+  'Livré':           ['#d1fae5', '#065f46', '#059669'],
+  'Annulé':          ['#fee2e2', '#991b1b', '#dc2626'],
+};
+let _packLignes = [];
+let _packAffaireId = null;
+let _packAffaireLabel = '';
+
+function packStatutBadge(statut) {
+  const [bg, fg] = PACK_STATUT_STYLES[statut] || PACK_STATUT_STYLES['Brouillon'];
+  return `<span style="background:${bg};color:${fg};display:inline-flex;align-items:center;padding:2px 9px;border-radius:12px;font-size:11px;font-weight:600">${escHtml(statut||'Brouillon')}</span>`;
+}
+
+async function showPackagingGlobal(affaireIdFilter) {
+  state.view = 'packaging';
+  state.currentId = null;
+  state.packFilterAffaireId = affaireIdFilter || null;
+  renderNav();
+  _pushNavState();
+  document.getElementById('topbar-title').textContent = 'Packaging — Bons de livraison';
+  document.getElementById('topbar-actions').innerHTML = `
+    <button class="topbar-btn primary" onclick="openPackagingModal(null, state.packFilterAffaireId)">+ Nouveau bon de livraison</button>`;
+  document.getElementById('content').innerHTML =
+    '<div style="padding:60px;text-align:center"><div class="spinner spinner-dark"></div></div>';
+  await reloadPackagings();
+}
+
+async function reloadPackagings() {
+  try {
+    const params = new URLSearchParams();
+    if (state.packFilterAffaireId) params.set('affaire_id', state.packFilterAffaireId);
+    if (state.packFilter !== 'all') params.set('statut', state.packFilter);
+    if (state.packSearch) params.set('search', state.packSearch);
+    state.packagings = await GET(`/packagings?${params}`);
+    if (state.view === 'packaging') renderPackagingTable();
+  } catch(e) {
+    document.getElementById('content').innerHTML =
+      `<div class="empty-state"><div class="icon">⚠️</div><h3>Erreur</h3><p>${escHtml(e.message)}</p></div>`;
+  }
+}
+
+function renderPackagingTable() {
+  const rows = state.packagings || [];
+  const filtre = state.packFilterAffaireId;
+  const affLabel = filtre && rows[0] && rows[0].affaire_id === filtre
+    ? `${rows[0].affaire_num||''}${rows[0].affaire_nom?' — '+rows[0].affaire_nom:''}` : 'une affaire';
+  document.getElementById('content').innerHTML = `
+  ${filtre ? `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:6px 12px;font-size:13px">
+      <span>Filtré sur ${escHtml(affLabel)}</span>
+      <button class="btn btn-ghost btn-xs" onclick="loadAffaire('${filtre}')">Ouvrir l'affaire</button>
+      <button class="btn btn-ghost btn-xs" onclick="showPackagingGlobal(null)">✕ Retirer le filtre</button>
+    </div>` : ''}
+  <div class="list-toolbar">
+    <div class="list-search-wrap">
+      <span class="list-search-icon">🔍</span>
+      <input type="text" value="${escHtml(state.packSearch)}"
+        placeholder="N° BL, affaire, destinataire, référence, n° de série…"
+        oninput="debouncePackSearch(this.value)" autofocus>
+    </div>
+    <div class="list-filters">
+      ${[['all','Tous',''], ...PACK_STATUTS.map(s => [s, s, PACK_STATUT_STYLES[s][2]])].map(([f,l,c]) =>
+        `<button class="list-filter-btn ${state.packFilter===f?'active':''}" onclick="setPackFilter('${f}')">
+           ${c?`<span class="fdot" style="background:${c}"></span>`:''}${l}
+         </button>`).join('')}
+    </div>
+  </div>
+  <div class="affaire-table-wrap">
+    <table class="affaire-table">
+      <thead><tr>
+        <th>N° BL</th><th>Affaire</th><th>Destinataire</th><th>Expédition</th>
+        <th>Articles</th><th>Statut</th><th style="width:120px"></th>
+      </tr></thead>
+      <tbody>
+        ${rows.length ? rows.map(packRow).join('') :
+          `<tr><td colspan="7" style="text-align:center;padding:48px;color:var(--text-muted)">
+            Aucun bon de livraison${filtre ? ' pour cette affaire' : ''}
+           </td></tr>`}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function packRow(p) {
+  const expe = [p.date_expedition, p.transporteur].filter(Boolean).join(' · ');
+  return `<tr ondblclick="openPackagingModal('${p.id}')" style="cursor:pointer" title="Double-clic pour ouvrir le bon de livraison">
+    <td class="td-num">${escHtml(p.num_bl)}</td>
+    <td onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">
+      ${p.affaire_id
+        ? `<span style="background:#eff6ff;color:#1d4ed8;padding:2px 8px;border-radius:10px;cursor:pointer;font-size:12px" onclick="loadAffaire('${p.affaire_id}')" title="Ouvrir l'affaire">${escHtml(p.affaire_num||'')}${p.affaire_nom?' — '+escHtml(p.affaire_nom):''}</span>`
+        : `<span style="color:var(--text-muted);font-style:italic;font-size:12px">—</span>`}
+    </td>
+    <td class="td-muted">${escHtml(p.destinataire_nom||'—')}${p.destinataire_ville?`<div style="font-size:11px">${escHtml(p.destinataire_ville)}</div>`:''}</td>
+    <td class="td-date">${escHtml(expe||'—')}${p.nb_colis?`<div style="font-size:11px;color:var(--text-muted)">${p.nb_colis} colis</div>`:''}</td>
+    <td class="td-muted">${p.nb_lignes} ligne${p.nb_lignes>1?'s':''}${p.nb_series?` <span style="font-size:11px">(${p.nb_series} n° série)</span>`:''}</td>
+    <td>${packStatutBadge(p.statut)}</td>
+    <td onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" style="white-space:nowrap">
+      <button class="btn-icon" title="Bon de livraison PDF" onclick="generatePackagingPdf('${p.id}')">📄</button>
+      <button class="btn-icon" title="Modifier" onclick="openPackagingModal('${p.id}')">✏️</button>
+      <button class="btn-icon" title="Dupliquer" onclick="duplicatePackaging('${p.id}')">📑</button>
+      <button class="btn-icon red" title="Supprimer" onclick="deletePackaging('${p.id}')">🗑</button>
+    </td>
+  </tr>`;
+}
+
+function setPackFilter(f) { state.packFilter = f; reloadPackagings(); }
+let _packSearchTimer = null;
+function debouncePackSearch(q) {
+  state.packSearch = q;
+  clearTimeout(_packSearchTimer);
+  _packSearchTimer = setTimeout(reloadPackagings, 350);
+}
+
+// presetAffaireId : création depuis une affaire (lien + reprise auto des composants)
+async function openPackagingModal(packId, presetAffaireId, duplicateFrom) {
+  let p = duplicateFrom || (packId ? (state.packagings || []).find(x => x.id === packId) : null);
+  if (packId && !p) {
+    try { p = await GET(`/packagings/${packId}`); } catch(e) { toast(e.message, 'error'); return; }
+  }
+  p = p || {};
+  const effectiveId = duplicateFrom ? null : packId;
+  _packLignes = (p.lignes || []).map(({ id, packaging_id, ...l }) => ({...l}));
+  _packAffaireId = p.affaire_id || null;
+  _packAffaireLabel = p.affaire_id ? `${p.affaire_num||''}${p.affaire_nom?' — '+p.affaire_nom:''}` : '';
+
+  const inp = (id, val, ph = '', extra = '') =>
+    `<input class="form-control" id="${id}" value="${escHtml(val||'')}" placeholder="${escHtml(ph)}" ${extra}>`;
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+  <div class="modal modal-lg" style="max-height:92vh">
+    <div class="modal-header">
+      <h2>${effectiveId ? `✏️ Bon de livraison ${escHtml(p.num_bl||'')}` : (duplicateFrom ? '📑 Dupliquer le bon de livraison' : '📦 Nouveau bon de livraison')}</h2>
+      <button class="modal-close" onclick="this.closest('.modal-overlay').remove()">✕</button>
+    </div>
+    <div class="modal-body" style="overflow-y:auto;flex:1">
+      <div style="margin-bottom:14px">
+        <label class="form-label">Affaire</label>
+        <div id="pk-affaire-picked" style="display:${_packAffaireId?'flex':'none'};align-items:center;gap:8px;background:var(--gray-bg);border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px">
+          <span id="pk-affaire-picked-label" style="flex:1">${escHtml(_packAffaireLabel)}</span>
+          <button type="button" class="btn btn-ghost btn-xs" onclick="clearPackAffaire()">✕ Délier</button>
+        </div>
+        <div id="pk-affaire-search-wrap" style="position:relative;display:${_packAffaireId?'none':'block'}">
+          <input class="form-control" id="pk-affaire-search" placeholder="Rechercher une affaire (n°, projet, navire…)" autocomplete="off"
+            oninput="onPackAffaireInput(this.value)">
+          <div id="pk-affaire-results" class="search-results" style="display:none;position:absolute;z-index:20;background:var(--surface);border:1px solid var(--border);border-radius:6px;width:100%;max-height:180px;overflow-y:auto"></div>
+        </div>
+      </div>
+      <div class="form-row" style="margin-bottom:12px">
+        <div>
+          <label class="form-label">Statut</label>
+          <select class="form-control" id="pk-statut">
+            ${PACK_STATUTS.map(s => `<option ${s===(p.statut||'Brouillon')?'selected':''}>${s}</option>`).join('')}
+          </select>
+        </div>
+        <div></div>
+      </div>
+      <div style="margin-bottom:12px">
+        <label class="form-label">Destinataire / adresse de livraison <span style="font-weight:400;color:var(--text-muted)">— reprise de l'affaire si vide</span></label>
+        ${inp('pk-dest-nom', p.destinataire_nom, 'Nom / société', 'style="margin-bottom:6px"')}
+        ${inp('pk-dest-rue', p.destinataire_rue, 'N° et rue', 'style="margin-bottom:6px"')}
+        <div class="form-row triple" style="margin-bottom:6px">
+          ${inp('pk-dest-cp', p.destinataire_code_postal, 'Code postal')}
+          ${inp('pk-dest-ville', p.destinataire_ville, 'Ville')}
+          ${inp('pk-dest-pays', p.destinataire_pays || 'France', 'Pays')}
+        </div>
+        <div class="form-row triple" style="margin-bottom:0">
+          ${inp('pk-dest-contact', p.destinataire_contact, 'Contact sur place', 'list="pk-contacts-list" autocomplete="off" oninput="onPackContactChange(this.value)"')}
+          ${inp('pk-dest-tel', p.destinataire_tel, 'Téléphone')}
+          ${inp('pk-dest-email', p.destinataire_email, 'Email', 'type="email"')}
+        </div>
+        <datalist id="pk-contacts-list">${(state.contacts||[]).map(c=>`<option value="${escHtml(c.nom)}">`).join('')}</datalist>
+      </div>
+      <div style="margin-bottom:12px">
+        <label class="form-label" style="margin-bottom:6px;display:block">Expédié par (EMS)</label>
+        <div class="form-row triple" style="margin-bottom:0">
+          ${inp('pk-exp-nom', p.expediteur_nom, 'Nom', 'list="pk-techniciens-list" autocomplete="off" oninput="onPackExpediteurChange(this.value)"')}
+          ${inp('pk-exp-email', p.expediteur_email, 'Email', 'type="email"')}
+          ${inp('pk-exp-tel', p.expediteur_tel, 'Téléphone')}
+        </div>
+        <datalist id="pk-techniciens-list">${(state.techniciens||[]).map(t=>`<option value="${escHtml(t.nom)}">`).join('')}</datalist>
+      </div>
+      <div class="form-row triple" style="margin-bottom:12px">
+        <div><label class="form-label">Date d'expédition</label>
+          <input class="form-control" type="date" id="pk-date-exp" value="${toInputDate(p.date_expedition||'')}"></div>
+        <div><label class="form-label">Livraison prévue</label>
+          <input class="form-control" type="date" id="pk-date-liv" value="${toInputDate(p.date_livraison_prevue||'')}"></div>
+        <div><label class="form-label">Transporteur</label>${inp('pk-transporteur', p.transporteur, 'Ex : GEODIS, enlèvement client…')}</div>
+      </div>
+      <div class="form-row triple" style="margin-bottom:12px">
+        <div><label class="form-label">N° de suivi</label>${inp('pk-suivi', p.num_suivi)}</div>
+        <div><label class="form-label">Nombre de colis</label>
+          <input class="form-control" type="number" min="0" step="1" id="pk-nb-colis" value="${p.nb_colis || ''}"></div>
+        <div><label class="form-label">Poids total</label>${inp('pk-poids', p.poids_total, 'Ex : 1 250 kg')}</div>
+      </div>
+      <div style="margin-bottom:14px">
+        <label class="form-label">Dimensions / conditionnement</label>${inp('pk-dimensions', p.dimensions, 'Ex : 1 caisse 2,4 × 1,2 × 1,5 m + 1 palette')}
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+        <label class="form-label" style="margin:0">Articles livrés</label>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn btn-secondary btn-sm" id="pk-import-btn" onclick="importPackComposants()"
+            title="Ajoute les composants sérialisés affectés à l'affaire : chapitres avec n° de série, moteurs du Parc liés et leurs sous-ensembles (sans doublon)">⚙ Composants sérialisés de l'affaire</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="addPackLigne()">+ Ajouter une ligne</button>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1.1fr 1.8fr 1.1fr .5fr .6fr 26px;gap:6px;padding:0 10px 4px;font-size:11px;color:var(--text-muted);font-weight:600">
+        <span>Référence</span><span>Désignation</span><span>N° de série</span><span>Qté</span><span>Colis</span><span></span>
+      </div>
+      <div id="pk-lignes-list" style="display:flex;flex-direction:column;gap:6px"></div>
+
+      <div style="margin-top:14px">
+        <label class="form-label">Observations <span style="font-weight:400;color:var(--text-muted)">— imprimées sur le bon de livraison</span></label>
+        <textarea class="form-control" id="pk-observations" rows="2">${escHtml(p.observations||'')}</textarea>
+      </div>
+      <div style="margin-top:10px">
+        <label class="form-label">Notes internes</label>
+        <textarea class="form-control" id="pk-notes" rows="2">${escHtml(p.notes||'')}</textarea>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="savePackaging(document.getElementById('pk-save-btn').dataset.id, true)">📄 Enregistrer et PDF</button>
+      <button class="btn btn-primary" id="pk-save-btn" data-id="${effectiveId||''}" onclick="savePackaging(this.dataset.id)">Enregistrer</button>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  renderPackLignes();
+  if (!effectiveId && presetAffaireId) {
+    const a = (state.currentAffaire && state.currentAffaire.id === presetAffaireId)
+      ? state.currentAffaire : await GET(`/affaires/${presetAffaireId}`).catch(() => null);
+    if (a) await pickPackAffaire(a.id, a.num_affaire, a.nom_projet || '');
+  }
+}
+
+let _packAffaireTimer = null;
+function onPackAffaireInput(val) {
+  clearTimeout(_packAffaireTimer);
+  const box = document.getElementById('pk-affaire-results');
+  if (!val || val.length < 2) { if (box) box.style.display = 'none'; return; }
+  _packAffaireTimer = setTimeout(async () => {
+    try {
+      const results = await GET(`/affaires?search=${encodeURIComponent(val)}`);
+      if (!box) return;
+      if (!results.length) { box.style.display = 'none'; return; }
+      box.innerHTML = results.slice(0, 15).map(a => `
+        <div style="padding:6px 10px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--border)"
+          onmousedown="pickPackAffaire(${_qs(a.id)}, ${_qs(a.num_affaire)}, ${_qs(a.nom_projet||'')})">
+          <strong>${escHtml(a.num_affaire)}</strong>${a.nom_projet ? ' — '+escHtml(a.nom_projet) : ''}
+        </div>`).join('');
+      box.style.display = 'block';
+    } catch(e) { /* recherche best-effort */ }
+  }, 250);
+}
+
+// Lie l'affaire ; si le bon est encore vide, reprend la livraison de l'affaire
+// et ses composants sérialisés.
+async function pickPackAffaire(id, num, nom) {
+  _packAffaireId = id;
+  _packAffaireLabel = num + (nom ? ' — ' + nom : '');
+  const box = document.getElementById('pk-affaire-results');
+  if (box) box.style.display = 'none';
+  document.getElementById('pk-affaire-search-wrap').style.display = 'none';
+  document.getElementById('pk-affaire-picked-label').textContent = _packAffaireLabel;
+  document.getElementById('pk-affaire-picked').style.display = 'flex';
+  try {
+    const a = await GET(`/affaires/${id}`);
+    const val = i => (document.getElementById(i)?.value || '').trim();
+    if (!val('pk-dest-nom') && !val('pk-dest-rue') && !val('pk-dest-ville')) {
+      const set = (i, v) => { const el = document.getElementById(i); if (el && v) el.value = v; };
+      set('pk-dest-nom', a.livraison_nom || a.client_nom);
+      set('pk-dest-rue', a.livraison_rue);
+      set('pk-dest-cp', a.livraison_code_postal);
+      set('pk-dest-ville', a.livraison_ville);
+      set('pk-dest-pays', a.livraison_pays);
+      try {
+        const ic = JSON.parse(a.interlocuteurs_client || '[]')[0];
+        if (ic) { set('pk-dest-contact', ic.nom); set('pk-dest-tel', ic.telephone); set('pk-dest-email', ic.email); }
+      } catch(e) { /* JSON invalide : ignoré */ }
+    }
+    if (!val('pk-transporteur') && a.transporteur) document.getElementById('pk-transporteur').value = a.transporteur;
+    if (!val('pk-suivi') && a.num_suivi_transport) document.getElementById('pk-suivi').value = a.num_suivi_transport;
+  } catch(e) { /* pré-remplissage best-effort */ }
+  if (!_packLignes.some(_packLigneNonVide)) await importPackComposants(true);
+}
+
+function clearPackAffaire() {
+  _packAffaireId = null;
+  _packAffaireLabel = '';
+  document.getElementById('pk-affaire-picked').style.display = 'none';
+  document.getElementById('pk-affaire-search-wrap').style.display = 'block';
+  const input = document.getElementById('pk-affaire-search');
+  if (input) { input.value = ''; input.focus(); }
+}
+
+function onPackExpediteurChange(val) {
+  const t = (state.techniciens || []).find(t => t.nom === val);
+  if (!t) return;
+  document.getElementById('pk-exp-email').value = t.email || '';
+  document.getElementById('pk-exp-tel').value = t.telephone || '';
+}
+function onPackContactChange(val) {
+  const c = (state.contacts || []).find(c => c.nom === val);
+  if (!c) return;
+  if (c.telephone) document.getElementById('pk-dest-tel').value = c.telephone;
+  if (c.email) document.getElementById('pk-dest-email').value = c.email;
+}
+
+async function importPackComposants(silent) {
+  if (!_packAffaireId) { toast("Liez d'abord le bon de livraison à une affaire", 'warning'); return; }
+  const btn = document.getElementById('pk-import-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const comps = await GET(`/packagings/composants-affaire/${_packAffaireId}`);
+    const deja = new Set(_packLignes.map(l => (l.num_serie || '').trim().toLowerCase()).filter(Boolean));
+    const nouveaux = comps.filter(c => !deja.has(c.num_serie.trim().toLowerCase()));
+    _packLignes = _packLignes.filter(_packLigneNonVide).concat(nouveaux.map(c => ({...c, colis: ''})));
+    renderPackLignes();
+    if (nouveaux.length) toast(`${nouveaux.length} composant(s) sérialisé(s) ajouté(s)`, 'success');
+    else if (!silent) toast(comps.length ? 'Tous les composants sérialisés sont déjà sur le bon'
+                                         : "Aucun composant sérialisé affecté à cette affaire", 'info');
+  } catch(e) {
+    toast('Composants de l\'affaire : ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function _packLigneNonVide(l) {
+  return !!((l.reference||'').trim() || (l.libelle||'').trim() || (l.num_serie||'').trim());
+}
+
+function renderPackLignes() {
+  const list = document.getElementById('pk-lignes-list');
+  if (!list) return;
+  if (!_packLignes.length) {
+    list.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:13px;border:1px dashed var(--border);border-radius:6px">
+      Aucun article — ajoutez des lignes ou reprenez les composants sérialisés de l'affaire</div>`;
+    return;
+  }
+  const origineTag = o => o === 'chapitre' ? '<span title="Repris d\'un chapitre de l\'affaire" style="font-size:10px;color:#1d4ed8">● chapitre</span>'
+                        : o === 'moteur' ? '<span title="Repris du Parc (moteur / sous-ensemble lié à l\'affaire)" style="font-size:10px;color:#7c3aed">● parc</span>' : '';
+  list.innerHTML = _packLignes.map((l, i) => `
+    <div style="background:var(--gray-bg);border:1px solid var(--border);border-radius:6px;padding:6px 10px;display:grid;grid-template-columns:1.1fr 1.8fr 1.1fr .5fr .6fr 26px;gap:6px;align-items:center">
+      <div style="position:relative">
+        <input class="form-control" style="font-size:13px" placeholder="Référence" autocomplete="off"
+          value="${escHtml(l.reference||'')}" oninput="onPackRefInput(${i}, this.value)" onblur="setTimeout(()=>hidePackRefResults(${i}),150)">
+        <div id="pk-ref-results-${i}" class="search-results" style="display:none;position:absolute;z-index:20;background:var(--surface);border:1px solid var(--border);border-radius:6px;width:260px;max-height:160px;overflow-y:auto"></div>
+      </div>
+      <input class="form-control" style="font-size:13px" placeholder="Désignation" value="${escHtml(l.libelle||'')}" oninput="_packLignes[${i}].libelle=this.value">
+      <div>
+        <input class="form-control" style="font-size:13px;font-family:Consolas,monospace" placeholder="—" value="${escHtml(l.num_serie||'')}" oninput="_packLignes[${i}].num_serie=this.value">
+        ${origineTag(l.origine)}
+      </div>
+      <input class="form-control" style="font-size:13px" type="number" min="0" step="1" value="${l.quantite ?? 1}" oninput="_packLignes[${i}].quantite=this.value">
+      <input class="form-control" style="font-size:13px" placeholder="—" value="${escHtml(l.colis||'')}" oninput="_packLignes[${i}].colis=this.value">
+      <button type="button" onclick="removePackLigne(${i})" style="background:none;border:none;color:var(--danger);font-size:16px;cursor:pointer;line-height:1" title="Supprimer">✕</button>
+    </div>`).join('');
+}
+
+function addPackLigne() {
+  _packLignes.push({ reference: '', libelle: '', num_serie: '', quantite: 1, colis: '', origine: '' });
+  renderPackLignes();
+  const inputs = document.querySelectorAll('#pk-lignes-list > div:last-child input');
+  if (inputs[0]) inputs[0].focus();
+}
+function removePackLigne(i) { _packLignes.splice(i, 1); renderPackLignes(); }
+
+let _packRefTimers = {};
+function onPackRefInput(i, val) {
+  _packLignes[i].reference = val;
+  _packLignes[i].piece_id = null;
+  clearTimeout(_packRefTimers[i]);
+  if (!val || val.length < 2) { hidePackRefResults(i); return; }
+  _packRefTimers[i] = setTimeout(async () => {
+    try {
+      const results = await GET(`/pieces?search=${encodeURIComponent(val)}&ref_only=true&limit=15`);
+      const box = document.getElementById(`pk-ref-results-${i}`);
+      if (!box) return;
+      if (!results.length) { box.style.display = 'none'; return; }
+      box.innerHTML = results.map(p => `
+        <div style="padding:6px 10px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--border)"
+          onmousedown="pickPackPiece(${i}, ${_qs(p.id)}, ${_qs(p.reference)}, ${_qs(p.libelle||'')})">
+          <strong>${escHtml(p.reference)}</strong>${p.libelle ? ' — '+escHtml(p.libelle) : ''}
+        </div>`).join('');
+      box.style.display = 'block';
+    } catch(e) { /* recherche best-effort */ }
+  }, 250);
+}
+function hidePackRefResults(i) {
+  const box = document.getElementById(`pk-ref-results-${i}`);
+  if (box) box.style.display = 'none';
+}
+function pickPackPiece(i, id, ref, libelle) {
+  const l = _packLignes[i];
+  l.piece_id = id; l.reference = ref;
+  if (!l.libelle) l.libelle = libelle;
+  renderPackLignes();
+}
+
+async function savePackaging(packId, thenPdf) {
+  const v = id => (document.getElementById(id)?.value || '').trim();
+  const body = {
+    affaire_id: _packAffaireId || null,
+    statut: v('pk-statut') || 'Brouillon',
+    destinataire_nom: v('pk-dest-nom'), destinataire_rue: v('pk-dest-rue'),
+    destinataire_code_postal: v('pk-dest-cp'), destinataire_ville: v('pk-dest-ville'),
+    destinataire_pays: v('pk-dest-pays'), destinataire_contact: v('pk-dest-contact'),
+    destinataire_tel: v('pk-dest-tel'), destinataire_email: v('pk-dest-email'),
+    expediteur_nom: v('pk-exp-nom'), expediteur_email: v('pk-exp-email'), expediteur_tel: v('pk-exp-tel'),
+    date_expedition: fromInputDate(v('pk-date-exp')),
+    date_livraison_prevue: fromInputDate(v('pk-date-liv')),
+    transporteur: v('pk-transporteur'), num_suivi: v('pk-suivi'),
+    nb_colis: parseInt(v('pk-nb-colis')) || 0,
+    poids_total: v('pk-poids'), dimensions: v('pk-dimensions'),
+    observations: v('pk-observations'), notes: v('pk-notes'),
+    lignes: _packLignes.filter(_packLigneNonVide).map((l, i) => ({
+      piece_id: l.piece_id || null,
+      reference: l.reference || '', libelle: l.libelle || '', num_serie: l.num_serie || '',
+      quantite: parseFloat(l.quantite) || 0, colis: l.colis || '', origine: l.origine || '', ordre: i,
+    })),
+  };
+  const btn = document.getElementById('pk-save-btn');
+  btn.disabled = true; btn.textContent = '…';
+  let saved = null;
+  try {
+    if (packId) {
+      saved = await PUT(`/packagings/${packId}`, body);
+      toast('Bon de livraison mis à jour', 'success');
+    } else {
+      saved = await POST('/packagings', body);
+      // Les enregistrements suivants mettent à jour ce même bon
+      btn.dataset.id = saved.id;
+      const h2 = btn.closest('.modal')?.querySelector('.modal-header h2');
+      if (h2) h2.textContent = `✏️ Bon de livraison ${saved.num_bl}`;
+      toast(`Bon de livraison ${saved.num_bl} créé`, 'success');
+    }
+    if (state.view === 'packaging') await reloadPackagings();
+    else if (state.view === 'detail' && saved.affaire_id === state.currentId) _refreshPackagingCount();
+  } catch(e) {
+    toast(e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Enregistrer';
+  }
+  if (saved && thenPdf) await generatePackagingPdf(saved.id, saved.num_bl);
+  return saved;
+}
+
+function duplicatePackaging(packId) {
+  const src = (state.packagings || []).find(p => p.id === packId);
+  if (!src) return;
+  openPackagingModal(null, null, { ...src, statut: 'Brouillon', date_expedition: '', num_suivi: '' });
+  toast("Bon de livraison dupliqué, vérifiez les informations avant d'enregistrer", 'info');
+}
+
+async function deletePackaging(packId) {
+  const ok = await confirm('Supprimer ce bon de livraison ?', 'Cette action est irréversible.');
+  if (!ok) return;
+  try {
+    await DEL(`/packagings/${packId}`);
+    toast('Bon de livraison supprimé', 'success');
+    await reloadPackagings();
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function generatePackagingPdf(packId, numBl) {
+  try {
+    const resp = await fetch(`${API_BASE}/packagings/${packId}/pdf`);
+    if (!resp.ok) { const txt = await resp.text(); throw new Error(txt); }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const num = numBl || (state.packagings || []).find(p => p.id === packId)?.num_bl || 'BL';
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${num.replace(/\//g, '-')}.pdf`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast('Bon de livraison PDF téléchargé (archivé dans le dossier affaire)', 'success');
+  } catch(e) {
+    toast('Erreur PDF : ' + e.message, 'error');
+  }
+}
+
+// Compteur du bouton « Packaging » de la fiche affaire
+async function _refreshPackagingCount() {
+  const el = document.getElementById('affaire-pack-count');
+  if (!el || !state.currentId) return;
+  try {
+    const n = (await GET(`/packagings?affaire_id=${state.currentId}`)).length;
+    el.textContent = n ? ` (${n})` : '';
+  } catch(e) { /* indicatif */ }
 }
 
 /* Logo EMS embarqué en base64 (voir shared/logo_data.py — même source, dupliqué
