@@ -175,6 +175,8 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
                 client : sans informations internes — fournisseur, achat,
                 établissement financier, référence interne, statuts, suivi,
                 commentaires — et avec les CGV de vente en fin de document).
+                Les champs de chapitre réservés à l'un de ces deux documents
+                (« destination ») ne sortent pas sur l'autre.
     moteurs : liste des moteurs liés à l'affaire (via code_affaire), pour
               affichage de leur(s) numéro(s) de série.
     """
@@ -221,7 +223,6 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
     date_visite_fin  = _g(affaire, "date_visite_appli_fin")
     date_comm_deb    = _g(affaire, "date_commissioning_debut")
     date_comm_fin    = _g(affaire, "date_commissioning_fin")
-    description  = _g(affaire, "description")
     commentaires = _g(affaire, "commentaires")
     conditions_reglement = _g(affaire, "conditions_reglement")
     garanties            = _g(affaire, "garanties")
@@ -356,6 +357,10 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
             ech_section = lots_section + (f"""
 <div class="section-header section-header-blue" style="margin-top:10px">ÉCHÉANCIER DE FACTURATION (PAR LOT)</div>
 {ech_blocks}""" if ech_blocks else "")
+            if echeances and not ech_blocks:   # échéancier unique pour l'ensemble des lots
+                ech_section += f"""
+<div class="section-header section-header-blue" style="margin-top:10px">ÉCHÉANCIER DE FACTURATION (ENSEMBLE DES LOTS)</div>
+{_ech_table_html(echeances, ttc, col_label)}"""
         elif echeances:
             ech_section = f"""
 <div class="section-header section-header-blue">ÉCHÉANCIER DE FACTURATION</div>
@@ -389,8 +394,14 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
                 return valeur
         return valeur
 
+    # Chaque champ peut être réservé à un document (« destination » : "atelier" ou
+    # "ar", vide = les deux). Un chapitre dont tous les champs remplis sont réservés
+    # à l'autre document n'apparaît pas du tout. Le PDF complet montre tout.
+    cible = {"technique": "atelier", "accuse_reception": "ar"}.get(pdf_type)
+
     chapter_blocks = ""
-    for idx, it in enumerate(items):
+    total_items = 0
+    for it in items:
         type_item = it.get("type_item", "") or ""
         libelle   = it.get("libelle", "") or ""
         marque    = it.get("marque", "") or ""
@@ -423,6 +434,10 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
         # Champs details_json (seulement ceux avec une valeur)
         details = _parse_details(it.get("details_json"))
         filled  = [d for d in details if str(d.get("valeur", "") or "").strip()]
+        if cible and filled:
+            filled = [d for d in filled if (d.get("destination") or cible) == cible]
+            if not filled:
+                continue
         detail_table = ""
         if filled:
             chk_td = ('<td style="padding:4px 6px;width:20px;text-align:center"><span class="chk-box"></span></td>'
@@ -444,8 +459,9 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
                       f'border-radius:10px;font-size:8.5px;font-weight:600;margin-right:6px">'
                       f'{_esc(type_item)}</span>') if type_item else ""
 
+        total_items += 1
         chapter_blocks += f"""
-<div class="ch-section" style="margin-top:{'14px' if idx else '0'};page-break-inside:avoid;break-inside:avoid">
+<div class="ch-section" style="margin-top:{'14px' if total_items > 1 else '0'};page-break-inside:avoid;break-inside:avoid">
   <div class="ch-section-header">
     <span style="display:flex;align-items:center;gap:6px;flex:1;min-width:0">
       {type_badge}<strong style="font-size:11px">{_esc(libelle)}</strong>
@@ -456,8 +472,7 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
 </div>"""
 
     items_section = ""
-    if items:
-        total_items = len(items)
+    if total_items:
         items_section = f"""
 <div class="section-header section-header-blue">CHAPITRES / TRAVAUX ({total_items})</div>
 <div style="border:1px solid #b8c0c9;border-top:none;border-radius:0 0 4px 4px;padding:8px 10px">
@@ -498,15 +513,7 @@ def build_affaire_html(affaire: dict, items: list, client: dict | None = None,
   {fin_rows}
 </table>"""
 
-    # ── Description & commentaires ──
-    desc_section = ""
-    if description:
-        desc_section = f"""
-<div class="section-bloc">
-  <div class="section-title">DESCRIPTION :</div>
-  <div class="zone-texte">{_esc(description)}</div>
-</div>"""
-
+    # ── Commentaires ── (la description d'affaire n'est plus affichée)
     comm_section = ""
     if commentaires and not is_ar:
         comm_section = f"""
@@ -789,7 +796,6 @@ td, th {{ border: 1px solid #b8c0c9; padding: 4px 6px; vertical-align: top; }}
 </table>
 
 {fin_section}
-{desc_section}
 {interlocuteurs_section}
 {ech_section}
 {items_section}

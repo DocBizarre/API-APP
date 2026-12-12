@@ -80,6 +80,11 @@ $dbBackupName = "ems.db.backup_$timestamp"
 
 try {
     Copy-Item "$SHARE_PATH\ems_api\data\ems.db" "$SHARE_PATH\ems_api\data\$dbBackupName" -ErrorAction Stop
+    # Base en mode WAL : les dernieres saisies peuvent n'etre que dans ems.db-wal.
+    # Copie sous le nom attendu par SQLite (<sauvegarde>-wal) pour etre relue avec.
+    if (Test-Path "$SHARE_PATH\ems_api\data\ems.db-wal") {
+        Copy-Item "$SHARE_PATH\ems_api\data\ems.db-wal" "$SHARE_PATH\ems_api\data\$dbBackupName-wal" -ErrorAction Stop
+    }
     Write-Ok "DB sauvegardee : $dbBackupName"
 } catch {
     Write-ErrMsg "Echec sauvegarde DB : $_"
@@ -273,7 +278,8 @@ if ($serverOK) {
     Write-Host "  ============================================" -ForegroundColor Green
     Write-Host ""
     Write-Host "  DB de prod sauvegardee : $dbBackupName" -ForegroundColor Gray
-    Write-Host "  Pour rollback DB :" -ForegroundColor Gray
+    Write-Host "  Pour rollback DB (service EMS_API arrete, supprimer d'abord ems.db-wal et ems.db-shm," -ForegroundColor Gray
+    Write-Host "  puis copier aussi $dbBackupName-wal vers ems.db-wal s'il existe) :" -ForegroundColor Gray
     Write-Host "    Copy-Item '$SHARE_PATH\ems_api\data\$dbBackupName' '$SHARE_PATH\ems_api\data\ems.db' -Force" -ForegroundColor Gray
     Write-Host ""
     exit 0

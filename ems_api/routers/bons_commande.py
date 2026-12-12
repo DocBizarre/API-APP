@@ -27,6 +27,8 @@ from ..services.piece_fournisseurs import lier_lignes_achat
 
 router = APIRouter(prefix="/bons-commande", tags=["bons-commande"])
 
+# « Confirmé » est affiché « ARC confirmé » dans l'interface ; la valeur enregistrée
+# ne change pas, sinon un poste pas encore à jour la remplacerait par « Brouillon ».
 STATUTS = ["Brouillon", "Envoyé", "Confirmé", "Reçu partiellement", "Reçu", "Annulé"]
 
 # Tolérance de comparaison des quantités (saisies décimales)
@@ -322,6 +324,8 @@ def create_bon_commande(body: BonCommandeCreate, db: Session = Depends(get_db)):
         date_livraison_prevue=body.date_livraison_prevue,
         date_livraison_reelle=body.date_livraison_reelle,
         date_reglement=body.date_reglement,
+        num_arc=body.num_arc,
+        date_arc=body.date_arc,
         statut=body.statut,
         conditions=body.conditions,
         notes=body.notes,

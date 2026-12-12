@@ -843,6 +843,8 @@ const ITEM_STATUTS = ['À faire','En cours','Terminé','NC'];
 const AFFAIRE_STATUTS = ['En cours','En attente','À facturer','Facturé','Clos','Annulé'];
 const AFFAIRE_COMPLEXITES = ['A','B','C'];
 const BC_STATUTS = ['Brouillon','Envoyé','Confirmé','Reçu partiellement','Reçu','Annulé'];
+// Libellé affiché d'un statut de bon de commande (la valeur enregistrée reste « Confirmé »)
+function bcStatutLabel(s) { return s === 'Confirmé' ? 'ARC confirmé' : (s || ''); }
 const IA_STATUTS = ['Brouillon','Envoyée','Confirmée','Annulée'];
 const IA_INCOTERMS = ['EXW','FCA','FOB','CFR','CIF','CPT','CIP','DAP','DPU','DDP'];
 
@@ -1137,35 +1139,47 @@ function parseHT(str) {
 function fmtEur(n) {
   return n.toLocaleString('fr-FR', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' €';
 }
+function parseJsonListe(json) {
+  try { const l = JSON.parse(json || '[]'); return Array.isArray(l) ? l : []; } catch(_) { return []; }
+}
+/* Une affaire avec lots a soit un échéancier par lot, soit un seul échéancier pour
+   l'ensemble des lots : dans ce cas les stades sont dans echeances_facturation et
+   les lots n'en ont aucun (même règle dans shared/affaire_pdf.py). */
+function estEcheancierUnique(lots, echeances) {
+  return lots.length > 0 && echeances.length > 0 && !lots.some(l => (l.echeances || []).length);
+}
 /* Aplati l'échéancier effectif d'une affaire : si des lots vendus sont définis,
-   chaque lot a son propre échéancier (base = prix du lot) ; sinon on retombe
-   sur l'échéancier global historique (base = prix total de l'affaire).
+   chaque lot a son propre échéancier (base = prix du lot) ; sinon, ou si l'affaire
+   a un échéancier unique pour tous ses lots, base = prix total de l'affaire.
    Chaque échéance renvoyée porte en plus `_base` (montant TTC, ou HT si
-   exonérée, sur lequel s'applique son pourcentage), `_lotId` et `_lotLibelle`. */
+   exonérée, sur lequel s'applique son pourcentage), `_baseHt` (même base, toujours
+   HT), `_lotId` et `_lotLibelle`. */
 function getEffectiveEcheances(a) {
   const exo = a.exonere_tva == 1;
-  let lots = [];
-  try { lots = JSON.parse(a.lots_vendus || '[]'); } catch(_) {}
-  lots = lots.filter(l => l.libelle || l.prix_ht);
-  if (lots.length) {
+  const lots = parseJsonListe(a.lots_vendus).filter(l => l.libelle || l.prix_ht);
+  const echs = parseJsonListe(a.echeances_facturation);
+  if (lots.length && !estEcheancierUnique(lots, echs)) {
     const out = [];
     lots.forEach(lot => {
       const lotHt = parseHT(lot.prix_ht) || 0;
       const base  = exo ? lotHt : lotHt * 1.20;
-      (lot.echeances || []).forEach((e, idx) => out.push({ ...e, _base: base, _lotId: lot.id, _lotLibelle: lot.libelle || '', _idx: idx }));
+      (lot.echeances || []).forEach((e, idx) => out.push({ ...e, _base: base, _baseHt: lotHt, _lotId: lot.id, _lotLibelle: lot.libelle || '', _idx: idx }));
     });
     return out;
   }
   const ht = parseHT(a.prix_ht);
   const base = ht !== null ? (exo ? ht : ht * 1.20) : null;
-  let echs = [];
-  try { echs = JSON.parse(a.echeances_facturation || '[]'); } catch(_) {}
-  return echs.map((e, idx) => ({ ...e, _base: base, _lotId: null, _lotLibelle: '', _idx: idx }));
+  return echs.map((e, idx) => ({ ...e, _base: base, _baseHt: ht, _lotId: null, _lotLibelle: '', _idx: idx }));
 }
-function hasLotsVendus(a) {
-  let lots = [];
-  try { lots = JSON.parse(a?.lots_vendus || '[]'); } catch(_) {}
-  return lots.some(l => l.libelle || l.prix_ht);
+// Montant HT d'un stade d'échéancier, en texte (« — » si le prix n'est pas saisi)
+function fmtStadeHt(ht, pourcentage) {
+  return ht === null || ht === undefined ? '—' : fmtEur(ht * (parseFloat(pourcentage) || 0) / 100);
+}
+// 'lots' : un échéancier par lot · 'unique' : un seul pour tous les lots · '' : pas de lot
+function modeEcheancier(a) {
+  const lots = parseJsonListe(a?.lots_vendus).filter(l => l.libelle || l.prix_ht);
+  if (!lots.length) return '';
+  return estEcheancierUnique(lots, parseJsonListe(a?.echeances_facturation)) ? 'unique' : 'lots';
 }
 function fmtEurCompact(n) {
   return (n || 0).toLocaleString('fr-FR', {notation:'compact', maximumFractionDigits:1}) + ' €';
@@ -1930,106 +1944,331 @@ function thSortFact(which, col, label, align) {
     ${label}<span class="sort-icon" style="${sorted?'opacity:1;color:var(--accent)':''}">${icon}</span></th>`;
 }
 
-// ── Export CSV générique ──
-function exportTableCsv(rows, cols, filename) {
-  const csvField = v => {
-    const s = (v === null || v === undefined) ? '' : String(v);
-    return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+// ── Export Excel (.xlsx) générique ──
+// Un vrai classeur plutôt qu'un CSV : les montants et les dates arrivent dans
+// Excel comme des nombres et des dates (un CSV avec « 1234.50 » est lu comme du
+// texte par un Excel français), et les formules ajoutées sont conservées à
+// l'enregistrement. Écrit ici sans bibliothèque : l'app doit marcher hors ligne.
+const _CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function _crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (const b of bytes) c = _CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+// Archive ZIP sans compression. files : [[chemin, contenu texte], …]
+function _zipStore(files) {
+  const enc = new TextEncoder();
+  const le = (...champs) => {   // champs : [valeur, nb d'octets] (petit-boutiste)
+    const out = [];
+    champs.forEach(([v, n]) => { for (let i = 0; i < n; i++) out.push((v >>> (8 * i)) & 0xFF); });
+    return new Uint8Array(out);
   };
-  const lines = [cols.map(c => csvField(c[1])).join(';')];
-  rows.forEach(r => lines.push(cols.map(c => csvField(c[2](r))).join(';')));
-  const csv = '﻿' + lines.join('\r\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
+  const locaux = [], central = [];
+  let offset = 0, tailleCentral = 0;
+  files.forEach(([chemin, contenu]) => {
+    const nom = enc.encode(chemin), data = enc.encode(contenu);
+    // version, options, méthode (0 = stocké), heure, date (01/01/1980), CRC, tailles, nom, extra
+    const commun = [[20,2],[0,2],[0,2],[0,2],[0x21,2],[_crc32(data),4],[data.length,4],[data.length,4],[nom.length,2],[0,2]];
+    const entete = le([0x04034b50,4], ...commun);
+    const entree = le([0x02014b50,4], [20,2], ...commun, [0,2],[0,2],[0,2],[0,4],[offset,4]);
+    locaux.push(entete, nom, data);
+    central.push(entree, nom);
+    offset += entete.length + nom.length + data.length;
+    tailleCentral += entree.length + nom.length;
+  });
+  const fin = le([0x06054b50,4],[0,2],[0,2],[files.length,2],[files.length,2],[tailleCentral,4],[offset,4],[0,2]);
+  return [...locaux, ...central, fin];
+}
+
+// cols : [clé, titre, valeur(ligne), type] — type : 'montant', 'date' (JJ/MM/AAAA),
+// 'entier', ou absent pour du texte. surligner(ligne) → true : ligne en rouge.
+function buildXlsxBlob(rows, cols, surligner = null) {
+  const xml = v => String(v).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const colRef = i => (i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : '') + String.fromCharCode(65 + i % 26);
+  // Index des styles dans cellXfs ci-dessous (+4 = variante surlignée)
+  const STYLES = { texte: 2, montant: 3, date: 4, entier: 5 };
+  const largeurs = cols.map(c => c[1].length);
+
+  const celluleTexte = (ref, style, v) =>
+    `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xml(v)}</t></is></c>`;
+  const cellule = (c, i, r, ligne, rouge) => {
+    const v = c[2](r), ref = colRef(i) + ligne, type = c[3] || 'texte';
+    const style = t => STYLES[t] + (rouge ? 4 : 0);
+    if (v === null || v === undefined || v === '') return `<c r="${ref}" s="${style(type)}"/>`;
+    let nombre = null;
+    if (type === 'date') {
+      const d = parseFrDateStr(v);
+      if (d) nombre = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000 + 25569;
+    } else if (type !== 'texte' && Number.isFinite(Number(v))) {
+      nombre = type === 'montant' ? Math.round(Number(v) * 100) / 100 : Number(v);
+    }
+    largeurs[i] = Math.max(largeurs[i], type === 'montant' ? 13 : String(v).length);
+    return nombre === null ? celluleTexte(ref, style('texte'), v)
+                           : `<c r="${ref}" s="${style(type)}"><v>${nombre}</v></c>`;
+  };
+
+  const lignes = [`<row r="1">${cols.map((c, i) => celluleTexte(colRef(i) + 1, 1, c[1])).join('')}</row>`]
+    .concat(rows.map((r, n) => {
+      const rouge = !!(surligner && surligner(r));
+      return `<row r="${n + 2}">${cols.map((c, i) => cellule(c, i, r, n + 2, rouge)).join('')}</row>`;
+    }));
+
+  const tete = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const relDoc = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const relPkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  const bord = ['left', 'right', 'top', 'bottom'].map(c => `<${c} style="thin"><color rgb="FFCBD5E1"/></${c}>`).join('');
+  // Formats intégrés d'Excel : 4 = # ##0,00 · 14 = date courte · 1 = entier
+  const xf = (fmt, police, fond) => `<xf numFmtId="${fmt}" fontId="${police}" fillId="${fond}" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>`;
+  const fond = rgb => `<fill><patternFill patternType="solid"><fgColor rgb="${rgb}"/><bgColor indexed="64"/></patternFill></fill>`;
+
+  return new Blob(_zipStore([
+    ['[Content_Types].xml', `${tete}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${mime}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${mime}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${mime}.styles+xml"/></Types>`],
+    ['_rels/.rels', `${tete}<Relationships xmlns="${relPkg}"><Relationship Id="rId1" Type="${relDoc}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `${tete}<workbook xmlns="${main}" xmlns:r="${relDoc}"><sheets><sheet name="Export EMS" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `${tete}<Relationships xmlns="${relPkg}"><Relationship Id="rId1" Type="${relDoc}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${relDoc}/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', `${tete}<styleSheet xmlns="${main}"><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF7F1D1D"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fond('FFE2E8F0')}${fond('FFF87171')}</fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${bord}<diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="10"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(0, 1, 2)}${[0, 4, 14, 1].map(f => xf(f, 0, 0)).join('')}${[0, 4, 14, 1].map(f => xf(f, 2, 3)).join('')}</cellXfs></styleSheet>`],
+    ['xl/worksheets/sheet1.xml', `${tete}<worksheet xmlns="${main}"><cols>${largeurs.map((l, i) => `<col min="${i + 1}" max="${i + 1}" width="${Math.min(l + 3, 60)}" customWidth="1"/>`).join('')}</cols><sheetData>${lignes.join('')}</sheetData></worksheet>`],
+  ]), { type: `${mime}.sheet` });
+}
+
+function exportTableXlsx(rows, cols, nom, surligner = null) {
+  const url = URL.createObjectURL(buildXlsxBlob(rows, cols, surligner));
   const link = document.createElement('a');
   link.href = url;
-  link.download = filename;
+  link.download = `${nom}_${new Date().toISOString().slice(0,10)}.xlsx`;
   document.body.appendChild(link);
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
 }
 
-function exportResteCsv() {
+function exportResteXlsx() {
   const cols = [
     ['num_affaire',  'N° Affaire',   b => b.num_affaire || ''],
     ['nom_projet',   'Projet',       b => b.nom_projet || b.navire_machine || ''],
     ['client_nom',   'Client',       b => b.client_nom || ''],
-    ['totalHT',      'Total HT',     b => b._ht !== null ? b._ht.toFixed(2) : ''],
-    ['payeHT',       'Encaissé HT',  b => b._payeHT.toFixed(2)],
-    ['resteHT',      'Reste HT',     b => b._resteHT.toFixed(2)],
+    ['totalHT',      'Total HT',     b => b._ht, 'montant'],
+    ['payeHT',       'Encaissé HT',  b => b._payeHT, 'montant'],
+    ['resteHT',      'Reste HT',     b => b._resteHT, 'montant'],
     ['statut',       'Statut',       b => b.statut || ''],
   ];
-  exportTableCsv(state._facturationResteRows || [], cols, `reste_a_payer_${new Date().toISOString().slice(0,10)}.csv`);
+  exportTableXlsx(state._facturationResteRows || [], cols, 'reste_a_payer');
 }
 
-function exportEntreeCsv() {
+function exportEntreeXlsx() {
   const cols = [
     ['num_affaire',  'N° Affaire',          p => p.affaire.num_affaire || ''],
     ['nom_projet',   'Projet',              p => p.affaire.nom_projet || p.affaire.navire_machine || ''],
     ['client_nom',   'Client',              p => p.affaire.client_nom || ''],
     ['stade',        'Stade',               p => p.stade || ''],
-    ['montantHT',    'Montant restant HT',  p => p.montantHT.toFixed(2)],
-    ['date_prevue',  'Date prévisionnelle', p => p.dateStr || ''],
+    ['montantHT',    'Montant restant HT',  p => p.montantHT, 'montant'],
+    ['date_prevue',  'Date prévisionnelle', p => p.dateStr || '', 'date'],
   ];
-  exportTableCsv(state._facturationEntreeRows || [], cols, `entree_estimee_${new Date().toISOString().slice(0,10)}.csv`);
+  exportTableXlsx(state._facturationEntreeRows || [], cols, 'entree_estimee');
 }
 
-// Un CSV brut ne peut pas porter de couleur — on exporte donc un tableau HTML
-// avec l'extension .xls, qu'Excel ouvre nativement en respectant les couleurs de cellule.
+// Échéances très en retard : lignes surlignées en rouge dans l'export
 const SEUIL_RETARD_COULEUR = 16;
 
-function exportRetardCsv() {
+function exportRetardXlsx() {
   const cols = [
-    ['N° Affaire',           p => p.affaire.num_affaire || ''],
-    ['Projet',               p => p.affaire.nom_projet || p.affaire.navire_machine || ''],
-    ['Client',                p => p.affaire.client_nom || ''],
-    ['Stade',                p => p.stade || ''],
-    ['Montant restant HT',   p => p.montantHT.toFixed(2)],
-    ['Date prévisionnelle',  p => p.dateStr || ''],
-    ['Jours de retard',      p => p.joursRetard],
+    ['num_affaire',  'N° Affaire',          p => p.affaire.num_affaire || ''],
+    ['nom_projet',   'Projet',              p => p.affaire.nom_projet || p.affaire.navire_machine || ''],
+    ['client_nom',   'Client',              p => p.affaire.client_nom || ''],
+    ['stade',        'Stade',               p => p.stade || ''],
+    ['montantHT',    'Montant restant HT',  p => p.montantHT, 'montant'],
+    ['date_prevue',  'Date prévisionnelle', p => p.dateStr || '', 'date'],
+    ['joursRetard',  'Jours de retard',     p => p.joursRetard, 'entier'],
   ];
-  const rows = state._facturationRetardRows || [];
-  const theadHtml = `<tr>${cols.map(c => `<th style="background:#e2e8f0;font-weight:bold;border:1px solid #94a3b8;padding:4px 8px">${escHtml(c[0])}</th>`).join('')}</tr>`;
-  const tbodyHtml = rows.map(p => {
-    const highlight = p.joursRetard >= SEUIL_RETARD_COULEUR;
-    const tdStyle = `border:1px solid #cbd5e1;padding:4px 8px${highlight ? ';background:#f87171;color:#7f1d1d;font-weight:bold' : ''}`;
-    return `<tr>${cols.map(c => `<td style="${tdStyle}">${escHtml(String(c[1](p)))}</td>`).join('')}</tr>`;
-  }).join('');
-  const html = `<html><head><meta charset="UTF-8"></head><body>` +
-    `<table style="border-collapse:collapse"><thead>${theadHtml}</thead><tbody>${tbodyHtml}</tbody></table>` +
-    `</body></html>`;
-  const blob = new Blob(['﻿' + html], { type: 'application/vnd.ms-excel' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `facturations_en_retard_${new Date().toISOString().slice(0,10)}.xls`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  exportTableXlsx(state._facturationRetardRows || [], cols, 'facturations_en_retard',
+    p => p.joursRetard >= SEUIL_RETARD_COULEUR);
 }
 
-function exportBcLivraisonCsv() {
+function exportBcLivraisonXlsx() {
   const cols = [
     ['num_bc',                'N° Bon',            b => b.num_bc || ''],
     ['fournisseur_nom',       'Fournisseur',        b => b.fournisseur_nom || ''],
     ['affaire_num',           'Affaire',            b => b.affaire_num || ''],
-    ['date_livraison_prevue', 'Livraison prévue',   b => b.date_livraison_prevue || ''],
-    ['statut',                'Statut',             b => b.statut || ''],
+    ['date_livraison_prevue', 'Livraison prévue',   b => b.date_livraison_prevue || '', 'date'],
+    ['statut',                'Statut commande',    b => bcStatutLabel(b.statut)],
   ];
-  exportTableCsv(state._bcLivraisonRows || [], cols, `livraisons_en_attente_${new Date().toISOString().slice(0,10)}.csv`);
+  exportTableXlsx(state._bcLivraisonRows || [], cols, 'livraisons_en_attente');
 }
 
-function exportBcReglementCsv() {
+function exportBcReglementXlsx() {
   const cols = [
     ['num_bc',          'N° Bon',       b => b.num_bc || ''],
     ['fournisseur_nom', 'Fournisseur',   b => b.fournisseur_nom || ''],
     ['affaire_num',     'Affaire',       b => b.affaire_num || ''],
-    ['statut',          'Statut',        b => b.statut || ''],
-    ['total_ttc',       'Montant TTC',   b => (b.total_ttc || 0).toFixed(2)],
+    ['statut',          'Statut commande', b => bcStatutLabel(b.statut)],
+    ['total_ttc',       'Montant TTC',   b => b.total_ttc || 0, 'montant'],
   ];
-  exportTableCsv(state._bcReglementRows || [], cols, `commandes_a_regler_${new Date().toISOString().slice(0,10)}.csv`);
+  exportTableXlsx(state._bcReglementRows || [], cols, 'commandes_a_regler');
+}
+
+// ── Prises de commandes par commercial et par an ──
+// Même règle que l'histogramme « Prises de commande » : prix HT de l'affaire, à
+// l'année de sa date d'achat. Les affaires annulées sont exclues. `avecCharge` :
+// une affaire sans commercial est comptée au nom de son chargé d'affaire.
+const PC_SANS_COMMERCIAL = '';
+const PC_SANS_DATE = '—';
+
+function _clePersonne(nom) {   // « Stephane ALLAIRE » = « Stéphane Allaire »
+  return (nom || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function prisesCommandeStats(affaires, avecCharge) {
+  const lignes = {}, totaux = {}, annees = new Set();
+  const nouvelleCase = () => ({ ht: 0, nb: 0, affaires: [] });
+  const ajouter = (c, a, ht) => { c.ht += ht || 0; c.nb++; c.affaires.push(a); };
+  const total = nouvelleCase();
+  affaires.filter(a => a.statut !== 'Annulé').forEach(a => {
+    const nom  = (a.commercial || '').trim() || (avecCharge ? (a.charge_affaire || '').trim() : '');
+    const cle  = nom ? _clePersonne(nom) : PC_SANS_COMMERCIAL;
+    const date = parseFrDateStr(a.date_achat);
+    const an   = date ? String(date.getFullYear()) : PC_SANS_DATE;
+    const ht   = parseHT(a.prix_ht);
+    annees.add(an);
+    const l = lignes[cle] = lignes[cle] || { cle, orthographes: {}, ans: {}, total: nouvelleCase() };
+    l.orthographes[nom] = (l.orthographes[nom] || 0) + 1;
+    ajouter(l.ans[an] = l.ans[an] || nouvelleCase(), a, ht);
+    ajouter(l.total, a, ht);
+    ajouter(totaux[an] = totaux[an] || nouvelleCase(), a, ht);
+    ajouter(total, a, ht);
+  });
+  // Nom affiché : celui de la liste des commerciaux, sinon l'orthographe la plus fréquente
+  Object.values(lignes).forEach(l => {
+    const officiel = (state.commerciaux || []).find(c => _clePersonne(c.nom) === l.cle);
+    l.nom = l.cle === PC_SANS_COMMERCIAL ? 'Commercial non renseigné'
+      : officiel ? officiel.nom : Object.entries(l.orthographes).sort((x, y) => y[1] - x[1])[0][0];
+  });
+  return {
+    annees: [...annees].sort((x, y) => x === PC_SANS_DATE ? 1 : y === PC_SANS_DATE ? -1 : x - y),
+    lignes: Object.values(lignes).sort((x, y) =>
+      (x.cle === PC_SANS_COMMERCIAL) - (y.cle === PC_SANS_COMMERCIAL) || y.total.ht - x.total.ht),
+    totaux, total,
+  };
+}
+
+function togglePcCharge(coche) {
+  state.pcAvecCharge = coche;
+  state.pcDetail = null;
+  renderFacturationGlobale();
+}
+// Détail (liste des affaires) d'une case du tableau ; an = null : toutes les années
+function togglePcDetail(i, an) {
+  const d = state.pcDetail;
+  state.pcDetail = d && d.i === i && d.an === an ? null : { i, an };
+  renderFacturationGlobale();
+}
+
+function exportPrisesCommandeXlsx() {
+  const st = prisesCommandeStats(state.affaires, state.pcAvecCharge);
+  const titreAn = an => an === PC_SANS_DATE ? 'Sans date' : an;
+  const cols = [
+    ['commercial', 'Commercial', l => l.nom],
+    ...st.annees.flatMap(an => [
+      ['ht' + an, `${titreAn(an)} — HT`,           l => l.ans[an]?.ht || 0, 'montant'],
+      ['nb' + an, `${titreAn(an)} — Nb affaires`,  l => l.ans[an]?.nb || 0, 'entier'],
+    ]),
+    ['total', 'Total HT',          l => l.total.ht, 'montant'],
+    ['nb',    'Total nb affaires', l => l.total.nb, 'entier'],
+  ];
+  exportTableXlsx([...st.lignes, { nom: 'TOTAL', ans: st.totaux, total: st.total }], cols, 'prises_de_commandes');
+}
+
+function renderPrisesCommande() {
+  const st = prisesCommandeStats(state.affaires, state.pcAvecCharge);
+  const gris = 'font-size:11px;color:var(--text-muted);font-weight:400';
+  const th = (t, align = 'right') => `<th style="padding:8px 10px;text-align:${align};font-weight:600;color:var(--text-muted);white-space:nowrap">${t}</th>`;
+  const contenu = c => `<div>${fmtEur(c.ht)}</div><div style="${gris}">${c.nb} affaire${c.nb > 1 ? 's' : ''}</div>`;
+  const sel = state.pcDetail;
+  const caseHtml = (c, i, an, gras) => {
+    if (!c) return '<td style="padding:8px 10px;text-align:right;color:var(--text-muted)">—</td>';
+    const actif = sel && sel.i === i && sel.an === an;
+    return `<td style="padding:8px 10px;text-align:right;white-space:nowrap;cursor:pointer;${gras ? 'font-weight:700;' : ''}${actif ? 'background:#dbeafe;' : ''}"
+      title="Voir les affaires" onclick="togglePcDetail(${i},${an === null ? 'null' : `'${an}'`})">${contenu(c)}</td>`;
+  };
+  const lignes = st.lignes.map((l, i) => {
+    const part = st.total.ht ? l.total.ht / st.total.ht * 100 : 0;
+    const vide = l.cle === PC_SANS_COMMERCIAL;
+    return `<tr style="border-bottom:1px solid var(--border);${vide ? 'background:#fffbeb;' : ''}">
+      <td style="padding:8px 10px;font-weight:500;${vide ? 'color:#92400e;font-style:italic' : ''}">${escHtml(l.nom)}</td>
+      ${st.annees.map(an => caseHtml(l.ans[an], i, an)).join('')}
+      ${caseHtml(l.total, i, null, true)}
+      <td style="padding:8px 10px;text-align:right;color:var(--text-muted)">${part.toFixed(1).replace('.', ',')} %</td>
+    </tr>`;
+  }).join('');
+
+  // Ce qui manque dans les fiches et fausse l'état
+  const actives = st.total.affaires;
+  const manques = [
+    [actives.filter(a => !(a.commercial || '').trim()).length, 'sans commercial'],
+    [actives.filter(a => !parseFrDateStr(a.date_achat)).length, "sans date d'achat"],
+    [actives.filter(a => parseHT(a.prix_ht) === null).length, 'sans prix HT (comptées à 0 €)'],
+  ].filter(([n]) => n).map(([n, t]) => `<strong>${n}</strong> ${t}`);
+
+  let detail = '';
+  const ligneSel = sel && st.lignes[sel.i];
+  const caseSel  = ligneSel && (sel.an === null ? ligneSel.total : ligneSel.ans[sel.an]);
+  if (caseSel) {
+    const rows = [...caseSel.affaires].sort((x, y) => (parseFrDateStr(y.date_achat) || 0) - (parseFrDateStr(x.date_achat) || 0)).map(a => `
+      <tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="loadAffaire('${a.id}')" title="Ouvrir l'affaire">
+        <td style="padding:7px 10px;font-weight:500">${escHtml(a.num_affaire)}</td>
+        <td style="padding:7px 10px">${escHtml(a.client_nom || '—')}</td>
+        <td style="padding:7px 10px">${escHtml(a.nom_projet || a.navire_machine || '—')}</td>
+        <td style="padding:7px 10px;color:var(--text-muted)">${escHtml(a.charge_affaire || '—')}</td>
+        <td style="padding:7px 10px;color:var(--text-muted)">${escHtml(a.date_achat || '—')}</td>
+        <td style="padding:7px 10px;text-align:right;font-weight:600;white-space:nowrap">${parseHT(a.prix_ht) === null ? '—' : fmtEur(parseHT(a.prix_ht))}</td>
+      </tr>`).join('');
+    const periode = sel.an === null ? 'toutes années' : sel.an === PC_SANS_DATE ? "sans date d'achat" : sel.an;
+    detail = `
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+      <div style="padding:12px 16px;border-bottom:1px solid var(--border);font-weight:600;font-size:13px;display:flex;align-items:center">
+        <span>${escHtml(ligneSel.nom)} — ${periode}</span>
+        <button class="btn btn-ghost btn-xs" style="margin-left:auto" onclick="state.pcDetail=null;renderFacturationGlobale()">✕ Fermer</button>
+      </div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="background:var(--gray-bg)">${th('N° Affaire','left')}${th('Client','left')}${th('Projet','left')}${th("Chargé d'affaire",'left')}${th("Date d'achat",'left')}${th('Prix HT')}</tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  return `
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+      <div style="padding:14px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div style="font-weight:600;font-size:14px">Prises de commandes par commercial et par an
+          <div style="${gris}">Prix HT des affaires, à l'année de leur date d'achat — hors affaires annulées. Cliquez sur un montant pour voir les affaires.</div>
+        </div>
+        ${actives.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportPrisesCommandeXlsx()">⬇ Export Excel</button>` : ''}
+      </div>
+      ${manques.length ? `<div style="padding:9px 16px;background:#fffbeb;border-bottom:1px solid #fde68a;font-size:12px;color:#92400e">⚠️ Affaires à compléter : ${manques.join(' · ')}.</div>` : ''}
+      <label style="display:flex;align-items:center;gap:8px;padding:9px 16px;border-bottom:1px solid var(--border);font-size:13px;cursor:pointer">
+        <input type="checkbox" ${state.pcAvecCharge ? 'checked' : ''} onchange="togglePcCharge(this.checked)" style="width:15px;height:15px;cursor:pointer">
+        <span>Si le commercial n'est pas renseigné, compter l'affaire au nom du chargé d'affaire</span>
+      </label>
+      ${actives.length ? `
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="background:var(--gray-bg);border-bottom:2px solid var(--border)">
+          ${th('Commercial','left')}${st.annees.map(an => th(an === PC_SANS_DATE ? 'Sans date' : an)).join('')}${th('Total HT')}${th('Part')}
+        </tr></thead>
+        <tbody>${lignes}</tbody>
+        <tfoot><tr style="background:var(--gray-bg);border-top:2px solid var(--border);font-weight:700">
+          <td style="padding:8px 10px">Total</td>
+          ${[...st.annees.map(an => st.totaux[an]), st.total].map(c => `<td style="padding:8px 10px;text-align:right;white-space:nowrap">${contenu(c)}</td>`).join('')}
+          <td></td>
+        </tr></tfoot>
+      </table></div>` : '<div class="empty-state" style="padding:40px 0"><h3>Aucune affaire</h3></div>'}
+    </div>
+    ${detail}`;
 }
 
 function renderFacturationGlobale() {
@@ -2819,7 +3058,7 @@ function renderFacturationGlobale() {
         </span>
         <div style="display:flex;align-items:center;gap:10px">
           <span style="font-size:13px;color:#dc2626;font-weight:700">${fmtEur(totalRetardHT)} <span style="font-size:10px;font-weight:400;color:var(--text-muted)">HT</span></span>
-          ${retardStagesSorted.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportRetardCsv()" title="Export Excel — les échéances à ${SEUIL_RETARD_COULEUR}+ jours de retard sont surlignées en rouge">⬇ Export Excel</button>` : ''}
+          ${retardStagesSorted.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportRetardXlsx()" title="Export Excel — les échéances à ${SEUIL_RETARD_COULEUR}+ jours de retard sont surlignées en rouge">⬇ Export Excel</button>` : ''}
         </div>
       </div>
       ${retardStagesSorted.length ? `
@@ -2851,7 +3090,7 @@ function renderFacturationGlobale() {
         <span>Affaires avec reste à payer
           <span style="font-weight:400;color:var(--text-muted);font-size:12px;margin-left:6px">${avecReste.length} affaire${avecReste.length!==1?'s':''}</span>
         </span>
-        ${avecReste.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportResteCsv()">⬇ Export CSV</button>` : ''}
+        ${avecReste.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportResteXlsx()">⬇ Export Excel</button>` : ''}
       </div>
       ${avecReste.length ? `
       <div style="overflow-x:auto">
@@ -2884,7 +3123,7 @@ function renderFacturationGlobale() {
         </span>
         <div style="display:flex;align-items:center;gap:10px">
           <span style="font-size:13px;color:#0891b2;font-weight:700">${fmtEur(totalEntreeEstimeeHT)} <span style="font-size:10px;font-weight:400;color:var(--text-muted)">HT</span></span>
-          ${pendingStages.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportEntreeCsv()">⬇ Export CSV</button>` : ''}
+          ${pendingStages.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportEntreeXlsx()">⬇ Export Excel</button>` : ''}
         </div>
       </div>
       ${pendingStages.length ? `
@@ -3040,7 +3279,7 @@ function renderFacturationGlobale() {
     return `
       <div style="margin-bottom:16px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-          <span style="font-size:12px;font-weight:600;color:${col}">${s.statut}
+          <span style="font-size:12px;font-weight:600;color:${col}">${bcStatutLabel(s.statut)}
             <span style="font-weight:400;color:var(--text-muted)">(${s.nb} commande${s.nb>1?'s':''})</span></span>
           <span style="font-size:12px;color:var(--text-muted)">${fmtEur(s.ht)}</span>
         </div>
@@ -3105,7 +3344,7 @@ function renderFacturationGlobale() {
         <span>Commandes en attente de livraison
           <span style="font-weight:400;color:var(--text-muted);font-size:12px;margin-left:6px">${attenteLivraison.length} commande${attenteLivraison.length!==1?'s':''}</span>
         </span>
-        ${attenteLivraison.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportBcLivraisonCsv()">⬇ Export CSV</button>` : ''}
+        ${attenteLivraison.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportBcLivraisonXlsx()">⬇ Export Excel</button>` : ''}
       </div>
       ${attenteLivraison.length ? `
       <div style="overflow-x:auto">
@@ -3116,7 +3355,7 @@ function renderFacturationGlobale() {
               <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Fournisseur</th>
               <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Affaire</th>
               <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Livraison prévue</th>
-              <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Statut</th>
+              <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Statut commande</th>
             </tr>
           </thead>
           <tbody>${livraisonRows}</tbody>
@@ -3166,7 +3405,7 @@ function renderFacturationGlobale() {
         <span>Commandes en attente de règlement
           <span style="font-weight:400;color:var(--text-muted);font-size:12px;margin-left:6px">${nonReglesTries.length} commande${nonReglesTries.length!==1?'s':''}</span>
         </span>
-        ${nonReglesTries.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportBcReglementCsv()">⬇ Export CSV</button>` : ''}
+        ${nonReglesTries.length ? `<button class="topbar-btn" style="padding:4px 10px;font-size:12px" onclick="exportBcReglementXlsx()">⬇ Export Excel</button>` : ''}
       </div>
       ${nonReglesTries.length ? `
       <div style="overflow-x:auto">
@@ -3176,7 +3415,7 @@ function renderFacturationGlobale() {
               <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">N° Bon</th>
               <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Fournisseur</th>
               <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Affaire</th>
-              <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Statut</th>
+              <th style="padding:8px 10px;text-align:left;font-weight:600;color:var(--text-muted)">Statut commande</th>
               <th style="padding:8px 10px;text-align:right;font-weight:600;color:var(--text-muted)">Montant TTC</th>
             </tr>
           </thead>
@@ -3208,14 +3447,16 @@ function renderFacturationGlobale() {
   };
   const commandesSubTab = state.commandesSubTab || 'general';
 
-  const sectionsByTab = { overview: overviewSection, charts: chartsSection, tables: tablesSection };
+  const sectionsByTab = { overview: overviewSection, charts: chartsSection, tables: tablesSection,
+                          prises: subTab === 'prises' ? renderPrisesCommande() : '' };
 
-  // ── Onglet principal Vente : Vue d'ensemble / Graphiques / Tableaux ──
+  // ── Onglet principal Vente : Vue d'ensemble / Graphiques / Tableaux / Prises de commandes ──
   const venteSection = `
     <div class="tabs">
       <div class="tab ${subTab==='overview'?'active':''}" onclick="switchFacturationSubTab('overview')">Vue d'ensemble</div>
       <div class="tab ${subTab==='charts'?'active':''}" onclick="switchFacturationSubTab('charts')">Graphiques</div>
       <div class="tab ${subTab==='tables'?'active':''}" onclick="switchFacturationSubTab('tables')">Tableaux</div>
+      <div class="tab ${subTab==='prises'?'active':''}" onclick="switchFacturationSubTab('prises')">Prises de commandes</div>
     </div>
     <div style="display:flex;flex-direction:column;gap:20px">
       ${sectionsByTab[subTab]}
@@ -3315,8 +3556,8 @@ function renderAffaireDetail() {
       <button class="topbar-btn" onclick="toggleTopbarMenu(event,'affaire-doc-menu')">🖨 Imprimer / PDF ▾</button>
       <div class="topbar-menu" id="affaire-doc-menu">
         <button onclick="downloadAffairePdf('complet')" title="PDF complet (données financières + garanties)">📄 PDF complet</button>
-        <button onclick="downloadAffairePdf('technique')" title="PDF technique (sans données financières)">📄 PDF technique</button>
-        <button onclick="downloadAffairePdf('accuse_reception')" title="Accusé de réception de commande pour le client (sans informations internes, avec les CGV)">📄 Accusé de réception de commande</button>
+        <button onclick="downloadAffairePdf('technique')" title="Bon pour l'atelier : sans données financières ni champs réservés au client">📄 Bon atelier (PDF technique)</button>
+        <button onclick="downloadAffairePdf('accuse_reception')" title="Accusé de réception de commande pour le client (sans informations internes ni champs réservés à l'atelier, avec les CGV)">📄 Accusé de réception client</button>
         <div class="topbar-menu-sep"></div>
         <button onclick="printFicheRecapA4()" title="Fiche récapitulative A4 (logo, infos affaire, contacts client)">📋 Fiche récap A4</button>
         <button onclick="printEtiquetteExpedition()" title="Étiquette d'expédition (livraison + contact EMS)">📦 Étiquette expédition</button>
@@ -3324,8 +3565,10 @@ function renderAffaireDetail() {
         <button onclick="window.print()">🖨 Imprimer cette page</button>
       </div>
     </div>
-    <button class="topbar-btn no-print" onclick="openEditModal()">✏️ Modifier</button>
-    <button class="topbar-btn danger no-print" onclick="deleteAffaire()">🗑 Supprimer</button>`;
+    <button class="topbar-btn no-print" onclick="openEditModal()">✏️ Modifier</button>`;
+  // La suppression de l'affaire n'est plus proposée dans la barre du haut
+  // (confondue avec la suppression d'un bon de commande ouvert depuis l'affaire) :
+  // elle reste disponible dans la fenêtre « Modifier ».
 
   document.getElementById('content').innerHTML = `
   <!-- Header info -->
@@ -3375,7 +3618,6 @@ function renderAffaireDetail() {
         ${a.ref_interne?`<div class="info-field"><label>Référence interne</label><div class="val">${escHtml(a.ref_interne)}</div></div>`:''}
         ${a.num_commande_client?`<div class="info-field"><label>N° commande client</label><div class="val" style="font-family:monospace">${escHtml(a.num_commande_client)}</div></div>`:''}
         ${a.dossier_path?`<div class="info-field full"><label>Dossier</label><div class="val" style="font-size:12px;font-family:monospace;color:var(--text-muted)">${escHtml(_toClientPath(a.dossier_path))}</div></div>`:''}
-        ${a.description?`<div class="info-field full"><label>Description</label><div class="val" style="white-space:pre-wrap">${escHtml(a.description)}</div></div>`:''}
       </div>
       ${(() => {
         let interlocuteurs = [];
@@ -3425,7 +3667,7 @@ function renderAffaireDetail() {
         const echs = getEffectiveEcheances(a);
         const exo = a.exonere_tva == 1;
         const colLabel = exo ? 'HT' : 'TTC';
-        const hasLots = hasLotsVendus(a);
+        const hasLots = modeEcheancier(a) === 'lots';
         if (!echs.length) return '';
         const rows = echs.map((e) => {
           const montantStade = e._base !== null ? e._base * (parseFloat(e.pourcentage) || 0) / 100 : null;
@@ -3445,6 +3687,7 @@ function renderAffaireDetail() {
             ${hasLots ? `<td style="padding:6px 10px;font-size:12px;color:var(--text-muted)">${escHtml(e._lotLibelle||'—')}</td>` : ''}
             <td style="padding:6px 10px;font-weight:500">${escHtml(e.stade||'—')}</td>
             <td style="padding:6px 10px;text-align:center">${parseFloat(e.pourcentage)||0} %</td>
+            ${exo ? '' : `<td style="padding:6px 10px;text-align:right">${fmtStadeHt(e._baseHt, e.pourcentage)}</td>`}
             <td style="padding:6px 10px;text-align:right">${montantStade !== null ? fmtEur(montantStade) : '—'}</td>
             <td style="padding:6px 10px;text-align:right">${paye ? fmtEur(paye) : '—'}</td>
             <td style="padding:6px 10px;text-align:right;${resteColor}">${reste !== null ? fmtEur(reste) : '—'}</td>
@@ -3460,7 +3703,7 @@ function renderAffaireDetail() {
         return `
         <div style="margin-top:16px;border:1px solid var(--border);border-radius:8px;overflow:hidden">
           <div style="background:var(--surface);padding:8px 12px;font-size:12px;font-weight:600;color:var(--text-muted);letter-spacing:.3px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:6px">
-            Échéances de facturation${hasLots ? ' (par lot)' : ''}
+            Échéances de facturation${{ lots: ' (par lot)', unique: ' (ensemble des lots)' }[modeEcheancier(a)] || ''}
           </div>
           <table style="width:100%;border-collapse:collapse;font-size:13px">
             <thead>
@@ -3468,6 +3711,7 @@ function renderAffaireDetail() {
                 ${hasLots ? '<th style="padding:5px 10px;text-align:left;font-weight:600">Lot</th>' : ''}
                 <th style="padding:5px 10px;text-align:left;font-weight:600">Stade</th>
                 <th style="padding:5px 10px;text-align:center;font-weight:600">%</th>
+                ${exo ? '' : '<th style="padding:5px 10px;text-align:right;font-weight:600">Montant HT</th>'}
                 <th style="padding:5px 10px;text-align:right;font-weight:600">Montant ${colLabel}</th>
                 <th style="padding:5px 10px;text-align:right;font-weight:600">Payé</th>
                 <th style="padding:5px 10px;text-align:right;font-weight:600">Reste ${colLabel}</th>
@@ -3481,6 +3725,7 @@ function renderAffaireDetail() {
               <tr style="background:var(--gray-bg);font-size:12px;font-weight:600;border-top:2px solid var(--border)">
                 <td style="padding:6px 10px" colspan="${hasLots ? 2 : 1}">Total</td>
                 <td style="padding:6px 10px;text-align:center">${hasLots ? '—' : totalPct.toFixed(0) + ' %'}</td>
+                ${exo ? '' : `<td style="padding:6px 10px;text-align:right">${fmtEur(totalStade / 1.20)}</td>`}
                 <td style="padding:6px 10px;text-align:right">${fmtEur(totalStade)}</td>
                 <td style="padding:6px 10px;text-align:right">${fmtEur(totalPaye)}</td>
                 <td style="padding:6px 10px;text-align:right;${totalReste <= 0 ? 'color:#059669' : 'color:#dc2626'}">${fmtEur(totalReste)}</td>
@@ -3625,7 +3870,7 @@ function renderFacturationDashboard() {
 
   const echeances = getEffectiveEcheances(a);
   const hasEch  = echeances.length > 0;
-  const hasLots = hasLotsVendus(a);
+  const hasLots = modeEcheancier(a) === 'lots';
 
   const totalPaye     = echeances.reduce((s,e) => s + (parseFloat(e.montant_paye)||0), 0);
   const totalPct      = echeances.reduce((s,e) => s + (parseFloat(e.pourcentage)||0), 0);
@@ -3707,6 +3952,7 @@ function renderFacturationDashboard() {
         ${hasLots ? `<td style="padding:10px 8px;font-size:12px;color:var(--text-muted)">${escHtml(e._lotLibelle||'—')}</td>` : ''}
         <td style="padding:10px 8px;font-weight:500">${escHtml(e.stade||'—')}</td>
         <td style="padding:10px 8px;text-align:center;color:var(--text-muted)">${(parseFloat(e.pourcentage)||0).toFixed(1)} %</td>
+        ${exo ? '' : `<td style="padding:10px 8px;text-align:right">${fmtStadeHt(e._baseHt, e.pourcentage)}</td>`}
         <td style="padding:10px 8px;text-align:right;font-weight:500">${montEch !== null ? fmtEur(montEch) : '—'}</td>
         <td style="padding:10px 8px;text-align:right;color:#059669;font-weight:600">${fmtEur(paye)}</td>
         <td style="padding:10px 8px;text-align:right;font-weight:600;color:${reste===null?'var(--text-muted)':reste<=0?'#059669':'#dc2626'}">${reste !== null ? fmtEur(Math.max(0,reste)) : '—'}</td>
@@ -3730,6 +3976,7 @@ function renderFacturationDashboard() {
             ${hasLots ? '<th style="padding:8px;text-align:left;font-weight:600;color:var(--text-muted)">Lot</th>' : ''}
             <th style="padding:8px;text-align:left;font-weight:600;color:var(--text-muted)">Stade</th>
             <th style="padding:8px;text-align:center;font-weight:600;color:var(--text-muted)">%</th>
+            ${exo ? '' : '<th style="padding:8px;text-align:right;font-weight:600;color:var(--text-muted)">Montant HT</th>'}
             <th style="padding:8px;text-align:right;font-weight:600;color:var(--text-muted)">Montant ${label}</th>
             <th style="padding:8px;text-align:right;font-weight:600;color:var(--text-muted)">Encaissé</th>
             <th style="padding:8px;text-align:right;font-weight:600;color:var(--text-muted)">Reste</th>
@@ -3748,6 +3995,7 @@ function renderFacturationDashboard() {
               ${hasLots ? '—' : `${totalPct.toFixed(1)} %${totalPct>100?' ⚠️':''}`}
               ${!hasLots && totalPct < 99.5 && ttc ? `<div style="font-size:10px;color:#d97706;font-weight:400">⚠ Échéancier partiel</div>` : ''}
             </td>
+            ${exo ? '' : `<td style="padding:10px 8px;text-align:right">${fmtEur(totalPlanifie / 1.20)}</td>`}
             <td style="padding:10px 8px;text-align:right">
               ${fmtEur(totalPlanifie)}
               ${ttc !== null && Math.abs(totalPlanifie - ttc) > 0.01 ? `<div style="font-size:10px;color:var(--text-muted);font-weight:400">Prix ${label} : ${fmtEur(ttc)}</div>` : ''}
@@ -3808,7 +4056,7 @@ function renderFacturationDashboard() {
       <!-- Tableau des échéances -->
       <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden">
         <div style="padding:14px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
-          <span style="font-weight:600;font-size:14px">Échéances de facturation${hasLots ? ' (par lot)' : ''}</span>
+          <span style="font-weight:600;font-size:14px">Échéances de facturation${{ lots: ' (par lot)', unique: ' (ensemble des lots)' }[modeEcheancier(a)] || ''}</span>
           <button class="btn btn-secondary btn-sm" onclick="openAffaireModal(state.currentAffaire)">✏️ Modifier</button>
         </div>
         ${echTable}
@@ -4222,6 +4470,11 @@ function linkedMoteurHtml(moteur) {
     + '</div></div>';
 }
 
+function destinationTag(d) {
+  if (!d.destination || !CH_DESTINATIONS[d.destination]) return '';
+  return ` <span style="background:#fef3c7;color:#92400e;border-radius:8px;padding:1px 6px;font-size:10px;font-weight:600;text-transform:none;letter-spacing:0">${CH_DESTINATIONS[d.destination]}</span>`;
+}
+
 function chapterCard(it, idx) {
   const details  = parseDetails(it.details_json);
   const _linkedM = it.num_serie ? state.currentMoteurs.find(m => m.num_serie === it.num_serie) : null;
@@ -4259,7 +4512,7 @@ function chapterCard(it, idx) {
       valHtml = `<div style="font-size:13px;white-space:pre-wrap;line-height:1.5;color:var(--text)">${escHtml(d.valeur||'')}</div>`;
     }
     return `<div style="margin-bottom:10px">
-      <div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.3px;margin-bottom:3px">${escHtml(d.libelle)}</div>
+      <div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.3px;margin-bottom:3px">${escHtml(d.libelle)}${destinationTag(d)}</div>
       ${valHtml}
     </div>`;
   }).join('');
@@ -4267,7 +4520,7 @@ function chapterCard(it, idx) {
   const measureHtml = measureFields.length
     ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin-top:${otherFields.length || _linkedM ? '8px' : '0'}">
         ${measureFields.map(d => `<div style="background:#f8fafc;border:1px solid var(--border);border-radius:5px;padding:6px 8px">
-          <div style="font-size:10px;color:var(--text-muted);font-weight:600;text-transform:uppercase;margin-bottom:2px">${escHtml(d.libelle)}</div>
+          <div style="font-size:10px;color:var(--text-muted);font-weight:600;text-transform:uppercase;margin-bottom:2px">${escHtml(d.libelle)}${destinationTag(d)}</div>
           <div style="font-size:13px;font-weight:500">${escHtml(d.valeur||'—')}${d.unite ? ` <span style="font-size:11px;color:var(--text-muted)">${escHtml(d.unite)}</span>` : ''}</div>
         </div>`).join('')}
       </div>` : '';
@@ -4437,7 +4690,12 @@ function openChapterModal(it) {
       <div class="details-editor">
         <div class="details-editor-header">
           <span>Champs du chapitre</span>
-          <div style="display:flex;gap:4px">
+          <div style="display:flex;gap:4px;align-items:center">
+            <select class="form-control" onchange="setAllChDestinations(this)" style="width:auto;font-size:11px;padding:3px 26px 3px 6px"
+              title="Choisir d'un coup le document sur lequel apparaissent tous les champs de ce chapitre">
+              <option selected disabled>Tous les champs sur…</option>
+              ${Object.entries(CH_DESTINATIONS).map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}
+            </select>
             <button class="btn btn-ghost btn-xs" onclick="addChField('text')" title="Texte libre">Texte</button>
             <button class="btn btn-ghost btn-xs" onclick="addChField('date')" title="Date">Date</button>
             <button class="btn btn-ghost btn-xs" onclick="addChField('measure')" title="Valeur + unité">Mesure</button>
@@ -4448,7 +4706,7 @@ function openChapterModal(it) {
         </div>
         <div id="ch-fields-list" style="padding:8px 4px">
           ${allDetails.length
-            ? allDetails.map(d => chFieldRowHtml(fieldStyle(d), d.libelle, d.valeur||'', d.unite||'')).join('')
+            ? allDetails.map(d => chFieldRowHtml(fieldStyle(d), d.libelle, d.valeur||'', d.unite||'', d.destination)).join('')
             : '<div id="ch-fields-empty" style="padding:6px 4px;font-size:12px;color:var(--text-muted)">Sélectionnez un type pour charger un modèle, ou ajoutez des champs manuellement.</div>'}
         </div>
       </div>
@@ -4544,8 +4802,23 @@ function onSeTypeCustomBlur(val) {
   document.getElementById('se-type-custom').style.display = 'none';
 }
 
+/* ── Destination d'un champ de chapitre ──
+   '' = les deux documents · 'atelier' = PDF technique seulement · 'ar' = accusé de
+   réception client seulement. Le PDF complet montre tout (cf. shared/affaire_pdf.py). */
+const CH_DESTINATIONS = { '': 'Atelier + client', atelier: 'Atelier seul', ar: 'Client (AR) seul' };
+function destinationSelectHtml(destination) {
+  return `<select class="ch-field-dest form-control" title="Document(s) sur lesquels ce champ apparaît"
+    style="width:124px;flex-shrink:0;font-size:12px;padding:5px 6px;align-self:flex-start">
+    ${Object.entries(CH_DESTINATIONS).map(([v, l]) => `<option value="${v}" ${v===(destination||'')?'selected':''}>${l}</option>`).join('')}
+  </select>`;
+}
+function setAllChDestinations(sel) {
+  document.querySelectorAll('#ch-fields-list .ch-field-dest').forEach(d => { d.value = sel.value; });
+  sel.selectedIndex = 0;
+}
+
 /* ── Champs de chapitre (liste unifiée) ── */
-function chFieldRowHtml(style, libelle, valeur, unite) {
+function chFieldRowHtml(style, libelle, valeur, unite, destination) {
   style = style || 'text'; libelle = libelle || ''; valeur = valeur || ''; unite = unite || '';
   let inputHtml;
   if (style === 'date') {
@@ -4603,6 +4876,7 @@ function chFieldRowHtml(style, libelle, valeur, unite) {
     <input class="ch-field-label form-control" placeholder="Libellé" value="${escHtml(libelle)}"
       style="width:150px;flex-shrink:0;align-self:flex-start;font-size:13px">
     ${inputHtml}
+    ${destinationSelectHtml(destination)}
     <button class="btn-rm-detail" onclick="this.closest('.ch-field-row').remove()"
       style="align-self:flex-start;margin-top:3px">✕</button>
   </div>`;
@@ -4613,7 +4887,7 @@ function onChFieldTypeChange(sel) {
   if (!row) return;
   const label = row.querySelector('.ch-field-label')?.value || '';
   const div = document.createElement('div');
-  div.innerHTML = chFieldRowHtml(sel.value, label, '', '');
+  div.innerHTML = chFieldRowHtml(sel.value, label, '', '', row.querySelector('.ch-field-dest')?.value);
   row.replaceWith(div.firstElementChild);
 }
 
@@ -4642,7 +4916,7 @@ function applyChapterTemplate(typeName) {
   container.innerHTML = '';
   fields.forEach(f => {
     if (!f.libelle) return;
-    container.insertAdjacentHTML('beforeend', chFieldRowHtml(fieldStyle(f), f.libelle, f.valeur || '', f.unite || ''));
+    container.insertAdjacentHTML('beforeend', chFieldRowHtml(fieldStyle(f), f.libelle, f.valeur || '', f.unite || '', f.destination));
   });
 }
 
@@ -4822,7 +5096,8 @@ async function saveChapter() {
     } else {
       v = row.querySelector('.ch-field-val')?.value?.trim() || '';
     }
-    details.push({style, libelle: l, valeur: v, unite: u});
+    const destination = row.querySelector('.ch-field-dest')?.value || '';
+    details.push({style, libelle: l, valeur: v, unite: u, ...(destination ? {destination} : {})});
   });
   const body = { type_item, statut, libelle, num_serie,
                  details_json: JSON.stringify(details),
@@ -5545,8 +5820,12 @@ async function openAffaireModal(a) {
             <div id="lots-list" style="display:flex;flex-direction:column;gap:10px"></div>
             <div id="lots-total" style="display:none;margin-top:6px;padding:6px 10px;background:var(--gray-bg);border-radius:6px;font-size:12px;align-items:center;gap:12px"></div>
             <div style="font-size:11px;color:var(--text-muted);margin-top:6px">
-              Si des lots sont définis, le prix HT total de l'affaire est calculé automatiquement (somme des lots) et chaque lot dispose de son propre échéancier de facturation.
+              Si des lots sont définis, le prix HT total de l'affaire est calculé automatiquement (somme des lots). Chaque lot a son propre échéancier, sauf si vous choisissez un échéancier unique.
             </div>
+            <label id="ech-unique-wrap" style="display:none;align-items:center;gap:8px;margin-top:8px;font-size:13px;cursor:pointer">
+              <input type="checkbox" id="af-ech-unique" onchange="onEcheancierUniqueChange(this)" style="width:16px;height:16px;cursor:pointer">
+              <span>Un seul échéancier pour l'ensemble des lots <span style="color:var(--text-muted);font-size:12px">(à saisir plus bas, dans « Facturation »)</span></span>
+            </label>
           </div>
         </div>
       </div>
@@ -5716,12 +5995,6 @@ async function openAffaireModal(a) {
       </div>
       <div class="form-row single" data-tab-panel="general">
         <div>
-          <label class="form-label">Description</label>
-          <textarea class="form-control" id="af-desc" rows="3" placeholder="Description générale de l'affaire…">${escHtml(a?.description||'')}</textarea>
-        </div>
-      </div>
-      <div class="form-row single" data-tab-panel="general">
-        <div>
           <label class="form-label">Commentaires</label>
           <textarea class="form-control" id="af-comm" rows="2" placeholder="Notes internes…">${escHtml(a?.commentaires||'')}</textarea>
         </div>
@@ -5822,7 +6095,7 @@ async function openAffaireModal(a) {
           </div>
           <div id="global-echeancier-section">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-              <span style="font-size:13px;font-weight:600;color:var(--text)">Échéances de facturation</span>
+              <span id="global-echeancier-titre" style="font-size:13px;font-weight:600;color:var(--text)">Échéances de facturation</span>
               <button type="button" class="btn btn-secondary btn-sm" onclick="addEcheance()" style="font-size:12px;padding:4px 10px">+ Ajouter un stade</button>
             </div>
             <div id="echeances-list" style="display:flex;flex-direction:column;gap:6px"></div>
@@ -5839,7 +6112,7 @@ async function openAffaireModal(a) {
   </div>`;
   document.body.appendChild(overlay);
   overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
-  setTimeout(() => { initLots(a?.lots_vendus || '[]'); updateTTC(); initEcheances(a?.echeances_facturation || '[]'); initInterlocuteurs(a?.interlocuteurs_client || '[]'); }, 50);
+  setTimeout(() => { _echUnique = modeEcheancier(a) === 'unique'; _echAvantUnique = null; initLots(a?.lots_vendus || '[]'); updateTTC(); initEcheances(a?.echeances_facturation || '[]'); initInterlocuteurs(a?.interlocuteurs_client || '[]'); }, 50);
 }
 
 // Bascule d'onglet dans le modal Affaire : tous les panneaux restent dans le
@@ -5888,6 +6161,75 @@ function updateTTC() {
 
 // ── Gestion des lots vendus (chacun avec son propre échéancier) ──
 let _lots = [];
+let _echUnique = false;       // un seul échéancier (_echeances) pour l'ensemble des lots
+let _echAvantUnique = null;   // échéanciers des lots avant fusion, pour annuler sans perte
+
+// Regroupe les échéanciers des lots en un seul, à montants identiques : les stades
+// de mêmes nom, modalité et date sont additionnés, leur % est recalculé sur le total.
+function fusionnerEcheanciers(lots) {
+  const prix  = lots.map(l => parseHT(l.prix_ht) || 0);
+  const total = prix.reduce((s, p) => s + p, 0);
+  const stades = new Map();
+  lots.forEach((l, li) => (l.echeances || []).forEach((e, i) => {
+    if (!e.stade && !e.pourcentage) return;
+    const cle = JSON.stringify([_clePersonne(e.stade) || `${li}-${i}`, e.modalite || '', String(e.jours || ''), e.date_prevue || '']);
+    if (!stades.has(cle)) stades.set(cle, { ...e, pourcentage: 0, montant_paye: 0, _bons: [] });
+    const s = stades.get(cle);
+    s.pourcentage  += (parseFloat(e.pourcentage) || 0) * (total ? prix[li] / total : 1 / lots.length);
+    s.montant_paye += parseFloat(e.montant_paye) || 0;
+    s._bons.push(e.bon_genere || '');
+  }));
+  return [...stades.values()].map(({ _bons, bon_genere, ...s }) => ({
+    ...s,
+    pourcentage:  String(Math.round(s.pourcentage * 1e6) / 1e6),
+    montant_paye: s.montant_paye ? String(Math.round(s.montant_paye * 100) / 100) : '',
+    // Stade considéré comme facturé seulement s'il l'était pour tous les lots concernés
+    ...(_bons.every(Boolean) ? { bon_genere: _bons[0] } : {}),
+  }));
+}
+
+// Inverse : mêmes stades et mêmes % dans chaque lot, montants payés répartis au prorata du prix
+function repartirEcheancier(echeances, lots) {
+  const prix  = lots.map(l => parseHT(l.prix_ht) || 0);
+  const total = prix.reduce((s, p) => s + p, 0);
+  const parLot = lots.map(() => []);
+  echeances.forEach(e => {
+    const paye = Math.round((parseFloat(e.montant_paye) || 0) * 100);
+    let reste = paye;
+    lots.forEach((_, li) => {
+      const part = li === lots.length - 1 ? reste : Math.round(paye * (total ? prix[li] / total : 1 / lots.length));
+      reste -= part;
+      parLot[li].push({ ...e, montant_paye: part ? String(part / 100) : '' });
+    });
+  });
+  return parLot;
+}
+
+async function onEcheancierUniqueChange(cb) {
+  const unique = cb.checked;
+  const stades = unique ? _lots.flatMap(l => l.echeances || []) : _echeances;
+  if (stades.some(e => e.bon_genere)) {
+    const ok = await confirm(unique ? "Regrouper les échéanciers des lots ?" : "Revenir à un échéancier par lot ?",
+      "Des bons de facturation ont déjà été générés pour cette affaire. Les montants payés sont conservés, mais vérifiez les stades avant d'enregistrer.");
+    if (!ok) { cb.checked = !unique; return; }
+  }
+  if (unique) {
+    const fusion = fusionnerEcheanciers(_lots);
+    _echAvantUnique = { fusion: JSON.stringify(fusion), parLot: Object.fromEntries(_lots.map(l => [l.id, l.echeances || []])) };
+    _echeances = fusion;
+    _lots.forEach(l => { l.echeances = []; });
+  } else {
+    // Rien n'a été modifié depuis la fusion : on rétablit les échéanciers d'origine
+    const intact = _echAvantUnique && _echAvantUnique.fusion === JSON.stringify(_echeances);
+    const parLot = intact ? _lots.map(l => _echAvantUnique.parLot[l.id] || []) : repartirEcheancier(_echeances, _lots);
+    _lots.forEach((l, li) => { l.echeances = parLot[li]; });
+    _echeances = [];
+    _echAvantUnique = null;
+  }
+  _echUnique = unique;
+  renderLots();
+  renderEcheances();
+}
 
 function initLots(jsonStr) {
   try { _lots = JSON.parse(jsonStr || '[]'); } catch(e) { _lots = []; }
@@ -5928,9 +6270,9 @@ function renderLots() {
         <button type="button" onclick="removeLot(${li})"
           style="background:none;border:none;color:var(--danger);font-size:16px;padding:2px 4px;cursor:pointer;line-height:1" title="Supprimer le lot">✕</button>
       </div>
-      <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+      <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);${_echUnique ? 'display:none' : ''}">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
-          <span style="font-size:12px;font-weight:600;color:var(--text-muted)">Échéancier du lot</span>
+          <span style="font-size:12px;font-weight:600;color:var(--text-muted)">Échéancier du lot — Prix HT : <strong id="lot-ech-prix-${li}" style="color:var(--text)">—</strong></span>
           <button type="button" class="btn btn-secondary btn-sm" onclick="addLotEcheance(${li})" style="font-size:11px;padding:3px 8px">+ Stade</button>
         </div>
         <div id="lot-ech-list-${li}" style="display:flex;flex-direction:column;gap:6px"></div>
@@ -5946,7 +6288,15 @@ function updateLotsTotal() {
   const htInput    = document.getElementById('af-prix-ht');
   const globalSect = document.getElementById('global-echeancier-section');
   const hasLots    = _lots.length > 0;
-  if (globalSect) globalSect.style.display = hasLots ? 'none' : '';
+  if (globalSect) globalSect.style.display = hasLots && !_echUnique ? 'none' : '';
+  const titre = document.getElementById('global-echeancier-titre');
+  if (titre) titre.textContent = 'Échéances de facturation' + (hasLots && _echUnique ? " (ensemble des lots)" : '');
+  // Choix proposé à partir de deux lots (et tant qu'il est actif, pour pouvoir en sortir)
+  const wrap = document.getElementById('ech-unique-wrap');
+  if (wrap) {
+    wrap.style.display = _lots.length > 1 || (hasLots && _echUnique) ? 'flex' : 'none';
+    document.getElementById('af-ech-unique').checked = _echUnique;
+  }
   if (htInput) {
     htInput.readOnly = hasLots;
     htInput.style.background = hasLots ? 'var(--gray-bg)' : '';
@@ -6033,7 +6383,8 @@ function renderLotEcheances(li) {
             oninput="_lots[${li}].echeances[${i}].jours=this.value">
           <span id="lot-ech-jours-label-${li}-${i}" style="font-size:11px;color:var(--text-muted);white-space:nowrap">${joursLabel}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:5px;margin-left:auto">
+        <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;margin-left:auto">Montant HT : <strong id="lot-ech-ht-${li}-${i}" style="color:var(--text)">${fmtStadeHt(ht, e.pourcentage)}</strong></span>
+        <div style="display:flex;align-items:center;gap:5px;margin-left:10px">
           <span style="font-size:11px;color:var(--text-muted);white-space:nowrap">Date prévisionnelle</span>
           <input class="form-control" type="date" style="font-size:11px;width:auto"
             title="Date prévisionnelle d'encaissement de ce stade"
@@ -6055,6 +6406,8 @@ function updateLotEcheanceReste(li, i) {
   const base = ht ? (exo ? ht : ht * 1.20) : null;
   const e = lot?.echeances?.[i];
   if (!e) return;
+  const htEl = document.getElementById(`lot-ech-ht-${li}-${i}`);
+  if (htEl) htEl.textContent = fmtStadeHt(ht, e.pourcentage);
   const montantStade = base !== null ? base * (parseFloat(e.pourcentage) || 0) / 100 : null;
   const paye = parseFloat(e.montant_paye) || 0;
   const reste = montantStade !== null ? montantStade - paye : null;
@@ -6076,8 +6429,10 @@ function updateLotEcheancesTotal(li) {
   if (!totalEl) return;
   const lot = _lots[li];
   const echs = lot?.echeances || [];
+  const ht  = parseHT(lot?.prix_ht);
+  const prixEl = document.getElementById(`lot-ech-prix-${li}`);
+  if (prixEl) prixEl.textContent = ht === null ? '—' : fmtEur(ht);
   if (!echs.length) { totalEl.style.display = 'none'; return; }
-  const ht  = parseHT(lot.prix_ht);
   const exo = document.getElementById('af-exonere-tva')?.checked;
   const base = ht ? (exo ? ht : ht * 1.20) : null;
   const label = exo ? 'HT' : 'TTC';
@@ -6090,6 +6445,7 @@ function updateLotEcheancesTotal(li) {
   totalEl.innerHTML = `
     <span style="font-weight:600;color:var(--text-muted)">Total :</span>
     <span><strong>${totalPct.toFixed(1)} %</strong></span>
+    ${ht !== null && !exo ? `<span>Montant HT : <strong>${fmtStadeHt(ht, totalPct)}</strong></span>` : ''}
     ${totalMont !== null ? `<span>Montant ${label} : <strong>${fmtEur(totalMont)}</strong></span>` : ''}
     <span>Payé : <strong>${fmtEur(totalPaye)}</strong></span>
     ${totalReste !== null ? `<span style="${resteColor}">Reste ${label} : ${fmtEur(totalReste)}</span>` : ''}
@@ -6164,7 +6520,8 @@ function renderEcheances() {
             oninput="_echeances[${i}].jours=this.value">
           <span id="ech-jours-label-${i}" style="font-size:12px;color:var(--text-muted);white-space:nowrap">${joursLabel}</span>
         </div>
-        <div style="display:flex;align-items:center;gap:5px;margin-left:auto">
+        <span style="font-size:12px;color:var(--text-muted);white-space:nowrap;margin-left:auto">Montant HT : <strong id="ech-ht-${i}" style="color:var(--text)">${fmtStadeHt(ht, e.pourcentage)}</strong></span>
+        <div style="display:flex;align-items:center;gap:5px;margin-left:10px">
           <span style="font-size:12px;color:var(--text-muted);white-space:nowrap">Date prévisionnelle</span>
           <input class="form-control" type="date" style="font-size:12px;width:auto"
             title="Date prévisionnelle d'encaissement de ce stade"
@@ -6185,6 +6542,8 @@ function updateEcheanceReste(i) {
   const base = ht ? (exo ? ht : ht * 1.20) : null;
   const e = _echeances[i];
   if (!e) return;
+  const htEl = document.getElementById(`ech-ht-${i}`);
+  if (htEl) htEl.textContent = fmtStadeHt(ht, e.pourcentage);
   const montantStade = base !== null ? base * (parseFloat(e.pourcentage) || 0) / 100 : null;
   const paye = parseFloat(e.montant_paye) || 0;
   const reste = montantStade !== null ? montantStade - paye : null;
@@ -6230,6 +6589,7 @@ function updateEcheancesTotal() {
   totalEl.innerHTML = `
     <span style="font-weight:600;color:var(--text-muted)">Total :</span>
     <span><strong>${totalPct.toFixed(1)} %</strong></span>
+    ${ht !== null && !exo ? `<span>Montant HT : <strong>${fmtStadeHt(ht, totalPct)}</strong></span>` : ''}
     ${totalMont !== null ? `<span>Montant ${label} : <strong>${fmtEur(totalMont)}</strong></span>` : ''}
     <span>Payé : <strong>${fmtEur(totalPaye)}</strong></span>
     ${totalReste !== null ? `<span style="${resteColor}">Reste ${label} : ${fmtEur(totalReste)}</span>` : ''}
@@ -6471,9 +6831,8 @@ async function saveAffaire(id) {
     date_commissioning_debut: fromInputDate(document.getElementById('af-commissioning-debut').value),
     date_commissioning_fin:  fromInputDate(document.getElementById('af-commissioning-fin').value),
     statut:                  document.getElementById('af-statut').value,
-    description:             document.getElementById('af-desc').value.trim(),
     commentaires:            document.getElementById('af-comm').value.trim(),
-    echeances_facturation:   _lots.length ? '[]' : JSON.stringify(_echeances.filter(e => e.stade || e.pourcentage)),
+    echeances_facturation:   _lots.length && !_echUnique ? '[]' : JSON.stringify(_echeances.filter(e => e.stade || e.pourcentage)),
     lots_vendus:             JSON.stringify(_lots.filter(l => l.libelle || l.prix_ht).map(l => ({
                                ...l, echeances: (l.echeances||[]).filter(e => e.stade || e.pourcentage)
                              }))),
@@ -6520,8 +6879,16 @@ async function saveAffaire(id) {
 
 async function deleteAffaire() {
   document.querySelector('.modal-overlay')?.remove();
-  const ok = await confirm('Supprimer cette affaire ?','Tous les chapitres associés seront supprimés. Cette action est irréversible.');
+  const a = state.currentAffaire;
+  const ok = await confirm(`Supprimer l'AFFAIRE ${escHtml(a.num_affaire || '')} ?`,
+    `<b>C'est l'affaire entière qui sera supprimée</b> (${escHtml(a.nom_projet || a.navire_machine || '')}) : chapitres et postes de coût compris. `
+    + `Pour supprimer seulement un bon de commande, ouvrez-le et utilisez « Supprimer le bon de commande ». Cette action est irréversible.`);
   if(!ok) return;
+  const saisie = prompt(`Pour confirmer, tapez le numéro de l'affaire : ${a.num_affaire}`);
+  if ((saisie || '').trim().toUpperCase() !== String(a.num_affaire || '').toUpperCase()) {
+    toast('Numéro différent : suppression annulée', 'info');
+    return;
+  }
   try {
     await DEL(`/affaires/${state.currentAffaire.id}`);
     state.affaires = state.affaires.filter(a => a.id !== state.currentAffaire.id);
@@ -6637,7 +7004,7 @@ function bcStatutBadge(statut) {
     'Annulé':    'background:#fee2e2;color:#991b1b',
   };
   const css = styles[statut] || styles['Brouillon'];
-  return `<span style="${css};display:inline-flex;align-items:center;padding:2px 9px;border-radius:12px;font-size:11px;font-weight:600">${escHtml(statut)}</span>`;
+  return `<span style="${css};display:inline-flex;align-items:center;padding:2px 9px;border-radius:12px;font-size:11px;font-weight:600">${escHtml(bcStatutLabel(statut))}</span>`;
 }
 
 // ── Base fournisseurs (précomplétion des achats, cf. /fournisseurs) ──
@@ -6810,7 +7177,7 @@ function renderBcTablePage() {
         oninput="debounceBcSearch(this.value)" autofocus>
     </div>
     <div class="list-filters">
-      ${[['all','Tous',''],['Brouillon','Brouillon','#6b7280'],['Envoyé','Envoyé','#2563eb'],['Confirmé','Confirmé','#7c3aed'],['Reçu partiellement','Reçu partiel.','#d97706'],['Reçu','Reçu','#059669'],['Annulé','Annulé','#dc2626']].map(([f,l,c])=>
+      ${[['all','Tous',''],['Brouillon','Brouillon','#6b7280'],['Envoyé','Envoyé','#2563eb'],['Confirmé',bcStatutLabel('Confirmé'),'#7c3aed'],['Reçu partiellement','Reçu partiel.','#d97706'],['Reçu','Reçu','#059669'],['Annulé','Annulé','#dc2626']].map(([f,l,c])=>
         `<button class="list-filter-btn ${state.bcFilter===f?'active':''}" onclick="setBcFilter('${f}')">
            ${c?`<span class="fdot" style="background:${c}"></span>`:''}${l}
          </button>`).join('')}
@@ -6823,7 +7190,7 @@ function renderBcTablePage() {
         ${thBcCol('fournisseur_nom','Fournisseur')}
         <th>Affaire liée</th>
         ${thBcCol('date_commande','Date')}
-        ${thBcCol('statut','Statut')}
+        ${thBcCol('statut','Statut commande')}
         ${thBcCol('total_ht','Total HT')}
         ${thBcCol('total_ttc','Total TTC')}
         <th style="width:140px"></th>
@@ -6857,11 +7224,11 @@ function bcRow(bc) {
     <td class="td-muted" title="${escHtml(bc.fournisseur_nom)}">${escHtml(bc.fournisseur_nom||'—')}</td>
     <td onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">
       ${bc.affaire_id
-        ? `<span style="background:#eff6ff;color:#1d4ed8;padding:2px 8px;border-radius:10px;cursor:pointer;font-size:12px" onclick="loadAffaire('${bc.affaire_id}')" title="Ouvrir l'affaire liée">${escHtml(bc.affaire_num||'')}${bc.affaire_nom?' — '+escHtml(bc.affaire_nom):''}</span>`
+        ? `<span style="background:#f3f4f6;color:#374151;padding:2px 8px;border-radius:10px;cursor:pointer;font-size:12px" onclick="loadAffaire('${bc.affaire_id}')" title="Ouvrir l'affaire liée">${escHtml(bc.affaire_num||'')}${bc.affaire_nom?' — '+escHtml(bc.affaire_nom):''}</span>`
         : `<span style="color:var(--text-muted);font-style:italic;font-size:12px">—</span>`}
     </td>
     <td class="td-date">${escHtml(bc.date_commande||'—')}</td>
-    <td onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">${bcStatutBadge(bc.statut)}${envoiBadge('bc', bc)}${receptionProgressHtml(bc)}</td>
+    <td onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">${bcStatutBadge(bc.statut)}${envoiBadge('bc', bc)}${arcInfoHtml(bc)}${receptionProgressHtml(bc)}</td>
     <td class="td-muted">${fmtEur(bc.total_ht)}</td>
     <td class="td-muted">${fmtEur(bc.total_ttc)}</td>
     <td onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" style="white-space:nowrap">
@@ -6875,6 +7242,14 @@ function bcRow(bc) {
       <button class="btn-icon red" title="Supprimer" onclick="deleteBonCommande('${bc.id}')">🗑</button>
     </td>
   </tr>`;
+}
+
+// N° et date de l'accusé de réception de commande (ARC), affichés sous le statut.
+function arcInfoHtml(bc) {
+  if (!bc.num_arc && !bc.date_arc) return '';
+  const txt = ['ARC', bc.num_arc ? 'n° ' + bc.num_arc : '', bc.date_arc ? 'reçu le ' + bc.date_arc : '']
+    .filter(Boolean).join(' ');
+  return `<div style="margin-top:3px;font-size:11px;color:#5b21b6">${escHtml(txt)}</div>`;
 }
 
 // Avancement de la réception d'un bon (quantités reçues / commandées), affiché
@@ -7207,10 +7582,20 @@ function openBcModal(bcId, duplicateFrom) {
           <input class="form-control" id="bc-reference-fournisseur" value="${escHtml(bc.reference_fournisseur||'')}" placeholder="Ex : réf. devis fournisseur">
         </div>
         <div>
-          <label class="form-label">Statut</label>
+          <label class="form-label">Statut commande</label>
           <select class="form-control" id="bc-statut">
-            ${BC_STATUTS.map(s=>`<option ${s===(bc.statut||'Brouillon')?'selected':''}>${s}</option>`).join('')}
+            ${BC_STATUTS.map(s=>`<option value="${s}" ${s===(bc.statut||'Brouillon')?'selected':''}>${bcStatutLabel(s)}</option>`).join('')}
           </select>
+        </div>
+      </div>
+      <div class="form-row" style="margin-bottom:12px">
+        <div>
+          <label class="form-label">N° ARC fournisseur</label>
+          <input class="form-control" id="bc-num-arc" value="${escHtml(bc.num_arc||'')}" placeholder="N° de l'accusé de réception de commande">
+        </div>
+        <div>
+          <label class="form-label">Date de réception de l'ARC</label>
+          <input class="form-control" type="date" id="bc-date-arc" value="${toInputDate(bc.date_arc||'')}">
         </div>
       </div>
       <div class="form-row" style="margin-bottom:12px">
@@ -7349,6 +7734,7 @@ function openBcModal(bcId, duplicateFrom) {
       </div>
     </div>
     <div class="modal-footer">
+      ${effectiveBcId ? `<button class="btn btn-danger" style="margin-right:auto" onclick="deleteBonCommande('${effectiveBcId}')" title="Supprimer ce bon de commande (l'affaire n'est pas touchée)">🗑 Supprimer le bon de commande</button>` : ''}
       <button class="btn btn-secondary" onclick="envoyerDepuisModal('bc')" title="Enregistre puis ouvre le mail au fournisseur avec le PDF joint">✉️ Enregistrer et envoyer</button>
       <button class="btn btn-primary" onclick="saveBonCommande('${effectiveBcId||''}')">Enregistrer</button>
     </div>
@@ -8368,6 +8754,8 @@ async function saveBonCommande(bcId) {
     date_livraison_prevue: fromInputDate(document.getElementById('bc-date-livraison').value),
     date_livraison_reelle: fromInputDate(document.getElementById('bc-date-livraison-reelle').value),
     date_reglement:        fromInputDate(document.getElementById('bc-date-reglement').value),
+    num_arc:               document.getElementById('bc-num-arc').value.trim(),
+    date_arc:              fromInputDate(document.getElementById('bc-date-arc').value),
     statut:                document.getElementById('bc-statut').value,
     conditions:            document.getElementById('bc-conditions').value.trim(),
     notes:                 document.getElementById('bc-notes').value.trim(),
@@ -8429,6 +8817,8 @@ function duplicateBonCommande(bcId) {
     date_commande: '',
     date_livraison_reelle: '',
     date_reglement: '',
+    num_arc: '',
+    date_arc: '',
     receptions: [],
     etat_reception: '',
     lignes: (src.lignes || []).map(({ id, quantite_recue, quantite_restante, ...l }) => ({...l})),
@@ -8439,12 +8829,24 @@ function duplicateBonCommande(bcId) {
 }
 
 async function deleteBonCommande(bcId) {
-  const ok = await confirm('Supprimer ce bon de commande ?', 'Cette action est irréversible.');
+  const bc = (state.bonsCommande || []).find(b => b.id === bcId);
+  const label = bc?.num_bc ? `le bon de commande ${escHtml(bc.num_bc)}` : 'ce bon de commande';
+  const ok = await confirm(`Supprimer ${label} ?`,
+    "Seul le bon de commande (et son poste de coût lié) est supprimé, l'affaire est conservée. Cette action est irréversible.");
   if (!ok) return;
   try {
     await DEL(`/bons-commande/${bcId}`);
+    document.querySelector('.modal-overlay')?.remove();
+    state.bonsCommande = (state.bonsCommande || []).filter(b => b.id !== bcId);
     toast('Bon de commande supprimé', 'success');
-    await reloadBonsCommande();
+    if (state.view === 'detail' && state.currentAffaire) {
+      // Ouvert depuis une affaire (bouton « BC » d'un poste de coût) : on
+      // recharge les coûts de l'affaire au lieu d'afficher la liste des achats.
+      state.currentCouts = await GET(`/affaires/${state.currentAffaire.id}/couts`);
+      switchTab('bilan');
+    } else if (state.view === 'achats') {
+      await reloadBonsCommande();
+    }
   } catch(e) { toast(e.message, 'error'); }
 }
 
@@ -8855,7 +9257,6 @@ function printFicheRecapA4() {
     .rc-field{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:5px 0;border-bottom:1px dotted #e2e8f0}
     .rc-lbl{color:#6b7785;font-weight:600}
     .rc-val{font-weight:600;color:#1e293b;text-align:right}
-    .rc-desc{margin-top:10px;font-size:12px;line-height:1.5;white-space:pre-wrap;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px}
     table.rc-contacts{width:100%;border-collapse:collapse;font-size:12px;margin-top:4px}
     table.rc-contacts th{background:#f1f5f9;text-align:left;font-size:10.5px;text-transform:uppercase;color:#6b7785;padding:6px 8px;border-bottom:1px solid #e2e8f0}
     table.rc-contacts td{padding:7px 8px;border-bottom:1px solid #f1f5f9}
@@ -8887,7 +9288,6 @@ function printFicheRecapA4() {
     ${infoRow('Référence interne', a.ref_interne)}
     ${infoRow('N° commande client', a.num_commande_client)}
   </div>
-  ${a.description ? `<div class="rc-desc">${escHtml(a.description)}</div>` : ''}
 
   <div class="rc-section-title">Contact(s) client</div>
   <table class="rc-contacts">
@@ -9280,7 +9680,7 @@ function _initRowDrag(containerId) {
   });
 }
 
-function _tplFieldRowHtml(libelle, valeur, unite, style) {
+function _tplFieldRowHtml(libelle, valeur, unite, style, destination) {
   // Normalise les anciennes valeurs 'main'/'aux'
   const st = style === 'main' ? 'text' : (style === 'aux' ? 'measure' : (style || 'text'));
   const showValUnit = st === 'measure';
@@ -9303,6 +9703,7 @@ function _tplFieldRowHtml(libelle, valeur, unite, style) {
     + '<input class="details-key" placeholder="Libellé" value="' + escHtml(libelle || '') + '" style="flex:2;min-width:80px;align-self:flex-start;margin-top:' + (showOpts ? '4px' : '0') + '">'
     + '<input class="details-val" placeholder="Valeur par défaut" value="' + escHtml(valeur || '') + '" style="flex:2;min-width:80px' + (showValUnit ? '' : ';display:none') + '">'
     + optsHtml
+    + destinationSelectHtml(destination)
     + '<button class="btn-rm-detail" onclick="this.closest(\'.tpl-field-row\').remove()" style="align-self:flex-start;margin-top:' + (showOpts ? '4px' : '0') + '">✕</button>'
     + '</div>';
 }
@@ -9314,7 +9715,7 @@ function _tplChangeStyle(sel) {
   const libelle = row.querySelector('.details-key')?.value?.trim() || '';
   // Reconstruire la ligne entière (tag editor a une structure trop différente de simple input)
   const tmp = document.createElement('div');
-  tmp.innerHTML = _tplFieldRowHtml(libelle, '', '', newSt);
+  tmp.innerHTML = _tplFieldRowHtml(libelle, '', '', newSt, row.querySelector('.ch-field-dest')?.value);
   const newRow = tmp.firstElementChild;
   row.replaceWith(newRow);
   _initRowDrag('tpl-field-list');
@@ -9342,7 +9743,7 @@ function _tplRenderFieldEditor(fields) {
       + '</div>';
     return;
   }
-  el.innerHTML = fields.map(f => _tplFieldRowHtml(f.libelle, f.valeur, f.unite, f.style || f.type || 'text')).join('');
+  el.innerHTML = fields.map(f => _tplFieldRowHtml(f.libelle, f.valeur, f.unite, f.style || f.type || 'text', f.destination)).join('');
   _initRowDrag('tpl-field-list');
 }
 
@@ -9366,6 +9767,8 @@ async function _tplSaveType() {
     const st = row.dataset.fieldStyle || 'text';
     if (l) {
       const field = {style: st, libelle: l, valeur: '', unite: ''};
+      const destination = row.querySelector('.ch-field-dest')?.value;
+      if (destination) field.destination = destination;
       if (st === 'measure') {
         field.valeur = row.querySelector('.details-val')?.value?.trim()  || '';
         field.unite  = row.querySelector('.details-unit')?.value?.trim() || '';

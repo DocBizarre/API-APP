@@ -14,7 +14,7 @@ Usage :
 ═══════════════════════════════════════════════════════════════════════════════
 """
 import logging
-import shutil
+import sqlite3
 import sys
 import time
 import threading
@@ -36,7 +36,18 @@ def sauvegarder() -> Path:
     backups_dir.mkdir(exist_ok=True)
     timestamp = datetime.now().strftime("%Y-%m-%d_%H%M")
     dest = backups_dir / f"ems_{timestamp}.db"
-    shutil.copy2(settings.DB_PATH, dest)
+    # La base est en mode WAL : copier le seul fichier ems.db perd tout ce qui
+    # est encore dans ems.db-wal (sauvegardes en retard de plusieurs jours).
+    # L'API de sauvegarde SQLite produit une copie cohérente, WAL inclus.
+    src = sqlite3.connect(str(settings.DB_PATH))
+    try:
+        dst = sqlite3.connect(str(dest))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
     taille_mo = dest.stat().st_size / (1024 * 1024)
     logger.info("Sauvegarde : %s (%.2f Mo)", dest.name, taille_mo)
     nettoyer_anciennes()

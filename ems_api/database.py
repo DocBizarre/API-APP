@@ -135,6 +135,8 @@ def init_db():
         ("bons_commande", "lien_monstock",             "TEXT DEFAULT ''"),
         ("bons_commande", "envoye_le",                 "TEXT DEFAULT ''"),
         ("bons_commande", "envoye_a",                  "TEXT DEFAULT ''"),
+        ("bons_commande", "num_arc",                   "TEXT DEFAULT ''"),
+        ("bons_commande", "date_arc",                  "TEXT DEFAULT ''"),
         ("receptions_achat", "statut_avant",           "TEXT DEFAULT ''"),
         ("intentions_achat", "envoye_le",              "TEXT DEFAULT ''"),
         ("intentions_achat", "envoye_a",               "TEXT DEFAULT ''"),

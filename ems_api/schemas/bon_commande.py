@@ -97,6 +97,8 @@ class BonCommandeCreate(BaseModel):
     date_livraison_prevue: str = ""
     date_livraison_reelle: str = ""
     date_reglement:        str = ""
+    num_arc:               str = ""
+    date_arc:              str = ""
     statut:                str = "Brouillon"
     conditions:            str = ""
     notes:                 str = ""
@@ -133,6 +135,8 @@ class BonCommandeUpdate(BaseModel):
     date_livraison_prevue: Optional[str] = None
     date_livraison_reelle: Optional[str] = None
     date_reglement:        Optional[str] = None
+    num_arc:               Optional[str] = None
+    date_arc:              Optional[str] = None
     statut:                Optional[str] = None
     conditions:            Optional[str] = None
     notes:                 Optional[str] = None
@@ -173,6 +177,8 @@ class BonCommandeOut(BaseModel):
     date_livraison_prevue: str = ""
     date_livraison_reelle: str = ""
     date_reglement:        str = ""
+    num_arc:               str = ""
+    date_arc:              str = ""
     statut:                str = "Brouillon"
     conditions:            str = ""
     notes:                 str = ""

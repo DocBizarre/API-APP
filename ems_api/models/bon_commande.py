@@ -34,6 +34,9 @@ class BonCommande(Base):
     date_livraison_prevue   = Column(String, default="")   # JJ/MM/AAAA
     date_livraison_reelle   = Column(String, default="")   # JJ/MM/AAAA
     date_reglement          = Column(String, default="")   # JJ/MM/AAAA — vide = non réglé
+    # Accusé de réception de commande (ARC) du fournisseur
+    num_arc                 = Column(String, default="")
+    date_arc                = Column(String, default="")   # JJ/MM/AAAA — date de réception de l'ARC
     statut                  = Column(String, default="Brouillon", index=True)
     conditions              = Column(String, default="")
     notes                   = Column(String, default="")
