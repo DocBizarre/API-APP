@@ -1,6 +1,6 @@
 {
-  "version": "1.9.0",
-  "url": "http://192.168.1.10:8765/static/EMS_v1.9.0.zip",
-  "notes": "Version initiale.",
-  "required": false
+    "version":  "2.0.5",
+    "url":  "http://192.168.1.10:8765/static/EMS_v2.0.5.zip",
+    "notes":  "Packaging dans la fiche affaire et statistiques moteurs",
+    "required":  false
 }

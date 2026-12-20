@@ -34,7 +34,29 @@ $SHARE_PATH  = "\\$SERVER_NAME\EMS_install"
 
 $remoteArgs = @{ ComputerName = $SERVER_NAME; ErrorAction = "Stop" }
 if ($AskCredential) {
-    $remoteArgs.Credential = Get-Credential -Message "Compte du domaine EMS (PSRemoting sur $SERVER_NAME)"
+    # Saisie dans le terminal : la fenetre de Get-Credential reste parfois
+    # invisible (terminal VS Code) et le script semble alors bloque.
+    Write-Host "Compte du domaine EMS (redemarrage du service sur $SERVER_NAME)" -ForegroundColor Cyan
+    $compte = Read-Host "  Utilisateur (DOMAINE\identifiant)"
+    if (-not $compte) { Write-Host "  [ERREUR] Utilisateur vide" -ForegroundColor Red; exit 1 }
+    $motDePasse = Read-Host "  Mot de passe (rien ne s'affiche ou des *)" -AsSecureString
+    $remoteArgs.Credential = New-Object System.Management.Automation.PSCredential($compte, $motDePasse)
+
+    # Verifie le compte AVANT toute copie : sinon le code serait copie sans
+    # pouvoir redemarrer le service.
+    Write-Host "  Test de la connexion au serveur..."
+    try {
+        $tache = Invoke-Command @remoteArgs -ScriptBlock { schtasks /query /tn "EMS_API" | Out-Null; $LASTEXITCODE }
+    } catch {
+        Write-Host "  [ERREUR] Connexion refusee, rien n'a ete modifie sur le serveur :" -ForegroundColor Red
+        Write-Host "  $_" -ForegroundColor Red
+        exit 1
+    }
+    if ($tache -ne 0) {
+        Write-Host "  [ERREUR] Tache EMS_API introuvable sur le serveur, rien n'a ete modifie." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "  [OK] Connexion au serveur validee" -ForegroundColor Green
 }
 
 # Couleurs pour la lisibilite
