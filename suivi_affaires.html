@@ -178,6 +178,55 @@ a{color:inherit;text-decoration:none}
 #content::-webkit-scrollbar{width:6px}
 #content::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:3px}
 
+/* ── Stats moteurs ── */
+.sm-filtres{padding:14px 16px;margin-bottom:16px;display:flex;flex-direction:column;gap:12px}
+.sm-ligne{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.sm-ligne label,.sm-reglages label{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);white-space:nowrap}
+.sm-ligne .form-control,.sm-reglages .form-control{width:auto;font-size:13px;padding-top:6px;padding-bottom:6px}
+.sm-reglages{margin-left:auto;display:flex;gap:12px;flex-wrap:wrap}
+.sm-selects{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px 12px}
+.sm-selects label{font-size:11px;font-weight:600;color:var(--text-muted)}
+.sm-selects .form-control{margin-top:3px;font-size:13px;font-weight:400;padding-top:6px;padding-bottom:6px;text-overflow:ellipsis}
+.sm-selects .sm-actif{border-color:var(--accent);background-color:#eff6ff}
+.sm-bloc{margin-bottom:16px}
+.sm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px;align-items:start}
+.sm-barres{padding:10px 12px;max-height:420px;overflow-y:auto}
+.sm-bar{display:grid;grid-template-columns:120px 1fr 92px;align-items:center;gap:8px;width:100%;
+  padding:4px 6px;border:none;background:none;border-radius:5px;text-align:left;font-size:12px;color:var(--text)}
+.sm-bar:hover{background:var(--gray-bg)}
+.sm-bar.active{background:#eff6ff;font-weight:600}
+.sm-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sm-track{display:block}
+.sm-fill{display:block;height:14px;background:var(--accent);border-radius:0 4px 4px 0}
+.sm-fill.gris{background:#9ca3af}
+.sm-val{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sm-val small{display:inline-block;width:34px;color:var(--text-muted);font-weight:400}
+.sm-legende{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;margin-bottom:10px}
+.sm-legende span{display:inline-flex;align-items:center;gap:5px}
+.sm-legende i{width:10px;height:10px;border-radius:2px}
+.sm-cols{display:flex;align-items:flex-end;gap:4px;overflow-x:auto}
+.sm-col{flex:1 1 0;min-width:46px;max-width:90px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;
+  height:240px;padding:0;border:none;background:none;border-radius:5px 5px 0 0;color:var(--text)}
+.sm-col:disabled{cursor:default}
+.sm-col:not(:disabled):hover{background:var(--gray-bg)}
+.sm-col.active{background:#eff6ff}
+.sm-col-val{font-size:11px;font-weight:600;margin-bottom:3px;white-space:nowrap}
+.sm-col-label{font-size:11px;color:var(--text-muted);padding:5px 0;white-space:nowrap;border-top:1px solid var(--border);width:100%;text-align:center}
+.sm-pile{display:flex;flex-direction:column;gap:2px;width:70%;max-width:34px;border-radius:4px 4px 0 0;overflow:hidden}
+.sm-note{font-size:12px;color:var(--text-muted);margin:8px 0}
+.sm-vide{padding:24px;text-align:center;color:var(--text-muted);font-size:13px}
+.sm-croise{border-collapse:separate;border-spacing:2px;font-size:12px;width:100%}
+.sm-croise th{font-weight:600;color:var(--text-muted);padding:5px 8px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sm-croise th:first-child{text-align:left}
+.sm-croise td{text-align:center;border-radius:4px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sm-croise td button{width:100%;padding:6px 8px;border:none;background:none;font-size:12px;color:var(--text);border-radius:4px}
+.sm-croise td button:disabled{cursor:default}
+.sm-croise td button:not(:disabled):hover{outline:2px solid var(--primary)}
+.sm-croise .vide{color:var(--text-light)}
+.sm-croise .total{font-weight:600;padding:6px 8px}
+.sm-bulle{position:fixed;z-index:3000;display:none;pointer-events:none;max-width:320px;padding:8px 10px;border-radius:6px;
+  background:#111827;color:#fff;font-size:12px;line-height:1.5;box-shadow:var(--shadow-lg)}
+
 /* ── Dashboard ── */
 .kpi-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:16px;margin-bottom:24px}
 .kpi-card{
@@ -754,6 +803,9 @@ select.form-control:not([multiple]){appearance:none;padding-right:28px;backgroun
       <div class="nav-item" data-view="achats" onclick="showAchatsGlobal()">
         Achats
       </div>
+      <div class="nav-item" data-view="statsmoteurs" onclick="showStatsMoteurs()">
+        Stats moteurs
+      </div>
       <div class="nav-item" data-view="templates" onclick="showTemplates()">
         Modèles
       </div>
@@ -968,6 +1020,8 @@ let state = {
   bcPageSize: 25,
   bcSortCol: 'num_bc',
   bcSortDir: 'desc',
+  // Bons de livraison de l'affaire ouverte (onglet Packaging)
+  packagings: [],
   // Vue liste intentions d'achat
   iaListData: [],
   iaSearch: '',
@@ -1069,6 +1123,7 @@ window.addEventListener('popstate', (e) => {
     if (s.view === 'detail' && s.currentId) loadAffaire(s.currentId);
     else if (s.view === 'list') showAffaireList();
     else if (s.view === 'achats') showAchatsGlobal(s.achatsFilterAffaireId);
+    else if (s.view === 'statsmoteurs') showStatsMoteurs();
     else if (s.view === 'facturation') showFacturationGlobale();
     else if (s.view === 'planning') showPlanning();
     else if (s.view === 'templates') showTemplates();
@@ -2167,6 +2222,24 @@ function togglePcDetail(i, an) {
   const d = state.pcDetail;
   state.pcDetail = d && d.i === i && d.an === an ? null : { i, an };
   renderFacturationGlobale();
+}
+
+function exportStatsMoteursXlsx() {
+  if (!_sm.data) return;
+  const cols = [
+    ['num_serie', 'N° de série'], ['marque', 'Marque'], ['type_moteur', 'Modèle'],
+    ['application', 'Application'], ['typologie', 'Typologie'], ['puissance', 'Puissance'],
+    ['client_nom', 'Client'], ['navire', 'Navire / machine'], ['num_affaire', 'N° Affaire'],
+    ['nom_projet', 'Projet'], ['statut', 'Statut affaire'], ['complexite', 'Complexité'],
+    ['charge_affaire', "Chargé d'affaire"], ['resp_technique', 'Référent technique'],
+    ['commercial', 'Commercial'], ['fournisseur', 'Fournisseur'], ['annee', 'Année', 'entier'],
+  ].map(([cle, titre, type]) => [cle, titre, l => l[cle] || '', type]);
+  [['date_debut', 'Début'], ['date_achat', "Date d'achat"], ['date_livraison', 'Livraison']]
+    .forEach(([cle, titre]) => cols.push([cle, titre, l => _smIsoFr(l[cle]), 'date']));
+  cols.push(['part_ht', 'Part du montant HT', l => l.part_ht || '', 'montant'],
+            ['nb_interventions', 'Interventions', l => l.nb_interventions, 'entier'],
+            ['sous_ensemble', 'Sous-ensemble', l => l.sous_ensemble ? 'Oui' : '']);
+  exportTableXlsx(_smTriees(_smLignes()), cols, 'stats_moteurs');
 }
 
 function exportPrisesCommandeXlsx() {
@@ -3764,6 +3837,7 @@ function renderAffaireDetail() {
       <div class="tabs no-print">
         <div class="tab ${state.activeTab==='chapitres'?'active':''}" data-tab="chapitres" onclick="switchTab('chapitres')">Chapitres <span style="font-size:11px;background:var(--gray-bg);padding:1px 7px;border-radius:10px;margin-left:4px">${items.length}</span></div>
         <div class="tab ${state.activeTab==='moteurs'?'active':''}" data-tab="moteurs" onclick="switchTab('moteurs')">Moteurs liés <span style="font-size:11px;background:var(--gray-bg);padding:1px 7px;border-radius:10px;margin-left:4px">${state.currentMoteurs.length}</span></div>
+        <div class="tab ${state.activeTab==='packaging'?'active':''}" data-tab="packaging" onclick="switchTab('packaging')">Packaging <span id="affaire-pack-count" style="font-size:11px;background:var(--gray-bg);padding:1px 7px;border-radius:10px;margin-left:4px">…</span></div>
         <div class="tab ${state.activeTab==='interventions'?'active':''}" data-tab="interventions" onclick="switchTab('interventions')">Interventions <span style="font-size:11px;background:var(--gray-bg);padding:1px 7px;border-radius:10px;margin-left:4px">${state.currentIntervs.length}</span></div>
         <div class="tab ${state.activeTab==='documents'?'active':''}" data-tab="documents" onclick="switchTab('documents')">Documents</div>
         <div class="tab ${state.activeTab==='facturation'?'active':''}" data-tab="facturation" onclick="switchTab('facturation')">Facturation</div>
@@ -3790,6 +3864,7 @@ function renderAffaireDetail() {
   </div>`;
 
   switchTab(state.activeTab);
+  if (state.activeTab !== 'packaging') _refreshPackagingCount();   // sinon déjà fait par l'onglet
 }
 
 function renderRecap(items) {
@@ -3832,6 +3907,7 @@ function switchTab(tab) {
   if (!el) return;
   if (tab === 'chapitres') el.innerHTML = renderChapters();
   else if (tab === 'moteurs') el.innerHTML = renderMoteursTab();
+  else if (tab === 'packaging') renderPackagingTab();
   else if (tab === 'interventions') el.innerHTML = renderIntervTab();
   else if (tab === 'documents') renderDocumentsTab();
   else if (tab === 'facturation') el.innerHTML = renderFacturationDashboard();
@@ -9205,6 +9281,891 @@ async function generateBonCommandePdf(bcId) {
     if (btn) { btn.disabled = false; btn.textContent = origText; }
   }
 }
+
+/* ═══════════════════════════════════════════════
+   PACKAGING — bons de livraison non chiffrés rattachés à une affaire
+   (API /packagings). Les composants sérialisés de l'affaire (chapitres avec
+   n° de série, moteurs du Parc liés et leurs sous-ensembles) sont repris
+   automatiquement : GET /packagings/composants-affaire/{affaire_id}.
+═══════════════════════════════════════════════ */
+const PACK_STATUTS = ['Brouillon', 'Prêt à expédier', 'Expédié', 'Livré', 'Annulé'];
+const PACK_STATUT_STYLES = {
+  'Brouillon':       ['#f3f4f6', '#4b5563', '#6b7280'],
+  'Prêt à expédier': ['#fef3c7', '#92400e', '#d97706'],
+  'Expédié':         ['#dbeafe', '#1d4ed8', '#2563eb'],
+  'Livré':           ['#d1fae5', '#065f46', '#059669'],
+  'Annulé':          ['#fee2e2', '#991b1b', '#dc2626'],
+};
+let _packLignes = [];
+let _packAffaireId = null;
+
+function packStatutBadge(statut) {
+  const [bg, fg] = PACK_STATUT_STYLES[statut] || PACK_STATUT_STYLES['Brouillon'];
+  return `<span style="background:${bg};color:${fg};display:inline-flex;align-items:center;padding:2px 9px;border-radius:12px;font-size:11px;font-weight:600">${escHtml(statut||'Brouillon')}</span>`;
+}
+
+// Toujours ouvert depuis l'onglet Packaging d'une affaire : le bon lui est rattaché d'office.
+// Nouveau bon : client, livraison et composants de l'affaire sont repris.
+async function openPackagingModal(packId, duplicateFrom) {
+  let p = duplicateFrom || (packId ? (state.packagings || []).find(x => x.id === packId) : null);
+  if (packId && !p) {
+    try { p = await GET(`/packagings/${packId}`); } catch(e) { toast(e.message, 'error'); return; }
+  }
+  p = p || {};
+  const effectiveId = duplicateFrom ? null : packId;
+  _packLignes = (p.lignes || []).map(({ id, packaging_id, ...l }) => ({...l}));
+  const a = state.currentAffaire;
+  _packAffaireId = p.affaire_id || a.id;
+  const affaireLabel = a.num_affaire + (a.nom_projet ? ' — ' + a.nom_projet : '');
+
+  const inp = (id, val, ph = '', extra = '') =>
+    `<input class="form-control" id="${id}" value="${escHtml(val||'')}" placeholder="${escHtml(ph)}" ${extra}>`;
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+  <div class="modal modal-lg" style="max-height:92vh">
+    <div class="modal-header">
+      <h2>${effectiveId ? `✏️ Bon de livraison ${escHtml(p.num_bl||'')}` : (duplicateFrom ? '📑 Dupliquer le bon de livraison' : '📦 Nouveau bon de livraison')}</h2>
+      <button class="modal-close" onclick="this.closest('.modal-overlay').remove()">✕</button>
+    </div>
+    <div class="modal-body" style="overflow-y:auto;flex:1">
+      <div style="margin-bottom:14px;font-size:13px"><span style="color:var(--text-muted)">Affaire :</span> <strong>${escHtml(affaireLabel)}</strong></div>
+      <div class="form-row" style="margin-bottom:12px">
+        <div>
+          <label class="form-label">Statut</label>
+          <select class="form-control" id="pk-statut">
+            ${PACK_STATUTS.map(s => `<option ${s===(p.statut||'Brouillon')?'selected':''}>${s}</option>`).join('')}
+          </select>
+        </div>
+        <div></div>
+      </div>
+      <div style="margin-bottom:12px">
+        <label class="form-label">Destinataire / adresse de livraison <span style="font-weight:400;color:var(--text-muted)">— reprise de l'affaire si vide</span></label>
+        ${inp('pk-dest-nom', p.destinataire_nom, 'Nom / société', 'style="margin-bottom:6px"')}
+        ${inp('pk-dest-rue', p.destinataire_rue, 'N° et rue', 'style="margin-bottom:6px"')}
+        <div class="form-row triple" style="margin-bottom:6px">
+          ${inp('pk-dest-cp', p.destinataire_code_postal, 'Code postal')}
+          ${inp('pk-dest-ville', p.destinataire_ville, 'Ville')}
+          ${inp('pk-dest-pays', p.destinataire_pays || 'France', 'Pays')}
+        </div>
+        <div class="form-row triple" style="margin-bottom:0">
+          ${inp('pk-dest-contact', p.destinataire_contact, 'Contact sur place', 'list="pk-contacts-list" autocomplete="off" oninput="onPackContactChange(this.value)"')}
+          ${inp('pk-dest-tel', p.destinataire_tel, 'Téléphone')}
+          ${inp('pk-dest-email', p.destinataire_email, 'Email', 'type="email"')}
+        </div>
+        <datalist id="pk-contacts-list">${(state.contacts||[]).map(c=>`<option value="${escHtml(c.nom)}">`).join('')}</datalist>
+      </div>
+      <div style="margin-bottom:12px">
+        <label class="form-label" style="margin-bottom:6px;display:block">Expédié par (EMS)</label>
+        <div class="form-row triple" style="margin-bottom:0">
+          ${inp('pk-exp-nom', p.expediteur_nom, 'Nom', 'list="pk-techniciens-list" autocomplete="off" oninput="onPackExpediteurChange(this.value)"')}
+          ${inp('pk-exp-email', p.expediteur_email, 'Email', 'type="email"')}
+          ${inp('pk-exp-tel', p.expediteur_tel, 'Téléphone')}
+        </div>
+        <datalist id="pk-techniciens-list">${(state.techniciens||[]).map(t=>`<option value="${escHtml(t.nom)}">`).join('')}</datalist>
+      </div>
+      <div class="form-row triple" style="margin-bottom:12px">
+        <div><label class="form-label">Date d'expédition</label>
+          <input class="form-control" type="date" id="pk-date-exp" value="${toInputDate(p.date_expedition||'')}"></div>
+        <div><label class="form-label">Livraison prévue</label>
+          <input class="form-control" type="date" id="pk-date-liv" value="${toInputDate(p.date_livraison_prevue||'')}"></div>
+        <div><label class="form-label">Transporteur</label>${inp('pk-transporteur', p.transporteur, 'Ex : GEODIS, enlèvement client…')}</div>
+      </div>
+      <div class="form-row triple" style="margin-bottom:12px">
+        <div><label class="form-label">N° de suivi</label>${inp('pk-suivi', p.num_suivi)}</div>
+        <div><label class="form-label">Nombre de colis</label>
+          <input class="form-control" type="number" min="0" step="1" id="pk-nb-colis" value="${p.nb_colis || ''}"></div>
+        <div><label class="form-label">Poids total</label>${inp('pk-poids', p.poids_total, 'Ex : 1 250 kg')}</div>
+      </div>
+      <div style="margin-bottom:14px">
+        <label class="form-label">Dimensions / conditionnement</label>${inp('pk-dimensions', p.dimensions, 'Ex : 1 caisse 2,4 × 1,2 × 1,5 m + 1 palette')}
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+        <label class="form-label" style="margin:0">Articles livrés</label>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn btn-secondary btn-sm" id="pk-import-btn" onclick="importPackComposants()"
+            title="Ajoute les composants sérialisés affectés à l'affaire : chapitres avec n° de série, moteurs du Parc liés et leurs sous-ensembles (sans doublon)">⚙ Composants sérialisés de l'affaire</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="addPackLigne()">+ Ajouter une ligne</button>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1.1fr 1.8fr .5fr 1.1fr .6fr 26px;gap:6px;padding:0 10px 4px;font-size:11px;color:var(--text-muted);font-weight:600">
+        <span>Référence</span><span>Désignation</span><span>Qté</span><span>N° de série</span><span>Colis</span><span></span>
+      </div>
+      <div id="pk-lignes-list" style="display:flex;flex-direction:column;gap:6px"></div>
+
+      <div style="margin-top:14px">
+        <label class="form-label">Observations <span style="font-weight:400;color:var(--text-muted)">— imprimées sur le bon de livraison</span></label>
+        <textarea class="form-control" id="pk-observations" rows="2">${escHtml(p.observations||'')}</textarea>
+      </div>
+      <div style="margin-top:10px">
+        <label class="form-label">Notes internes</label>
+        <textarea class="form-control" id="pk-notes" rows="2">${escHtml(p.notes||'')}</textarea>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="savePackaging(document.getElementById('pk-save-btn').dataset.id, true)">📄 Enregistrer et PDF</button>
+      <button class="btn btn-primary" id="pk-save-btn" data-id="${effectiveId||''}" onclick="savePackaging(this.dataset.id)">Enregistrer</button>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  renderPackLignes();
+  if (!effectiveId && !duplicateFrom) await prefillPackDepuisAffaire(a);
+}
+
+// Reprend la livraison, le contact, le chargé d'affaire et les composants sérialisés de l'affaire
+async function prefillPackDepuisAffaire(a) {
+  const val = i => (document.getElementById(i)?.value || '').trim();
+  if (!val('pk-dest-nom') && !val('pk-dest-rue') && !val('pk-dest-ville')) {
+    const set = (i, v) => { const el = document.getElementById(i); if (el && v) el.value = v; };
+    set('pk-dest-nom', a.livraison_nom || a.client_nom);
+    set('pk-dest-rue', a.livraison_rue);
+    set('pk-dest-cp', a.livraison_code_postal);
+    set('pk-dest-ville', a.livraison_ville);
+    set('pk-dest-pays', a.livraison_pays);
+    try {
+      const ic = JSON.parse(a.interlocuteurs_client || '[]')[0];
+      if (ic) { set('pk-dest-contact', ic.nom); set('pk-dest-tel', ic.telephone); set('pk-dest-email', ic.email); }
+    } catch(e) { /* JSON invalide : ignoré */ }
+  }
+  if (!val('pk-exp-nom') && a.charge_affaire) {
+    document.getElementById('pk-exp-nom').value = a.charge_affaire;
+    onPackExpediteurChange(a.charge_affaire);
+  }
+  if (!val('pk-transporteur') && a.transporteur) document.getElementById('pk-transporteur').value = a.transporteur;
+  if (!val('pk-suivi') && a.num_suivi_transport) document.getElementById('pk-suivi').value = a.num_suivi_transport;
+  await importPackComposants(true);
+}
+
+function onPackExpediteurChange(val) {
+  const t = (state.techniciens || []).find(t => t.nom === val);
+  if (!t) return;
+  document.getElementById('pk-exp-email').value = t.email || '';
+  document.getElementById('pk-exp-tel').value = t.telephone || '';
+}
+function onPackContactChange(val) {
+  const c = (state.contacts || []).find(c => c.nom === val);
+  if (!c) return;
+  if (c.telephone) document.getElementById('pk-dest-tel').value = c.telephone;
+  if (c.email) document.getElementById('pk-dest-email').value = c.email;
+}
+
+async function importPackComposants(silent) {
+  const btn = document.getElementById('pk-import-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const comps = await GET(`/packagings/composants-affaire/${_packAffaireId}`);
+    const deja = new Set(_packLignes.map(l => (l.num_serie || '').trim().toLowerCase()).filter(Boolean));
+    const nouveaux = comps.filter(c => !deja.has(c.num_serie.trim().toLowerCase()));
+    _packLignes = _packLignes.filter(_packLigneNonVide).concat(nouveaux.map(c => ({...c, colis: ''})));
+    renderPackLignes();
+    if (nouveaux.length) toast(`${nouveaux.length} composant(s) sérialisé(s) ajouté(s)`, 'success');
+    else if (!silent) toast(comps.length ? 'Tous les composants sérialisés sont déjà sur le bon'
+                                         : "Aucun composant sérialisé affecté à cette affaire", 'info');
+  } catch(e) {
+    toast('Composants de l\'affaire : ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function _packLigneNonVide(l) {
+  return !!((l.reference||'').trim() || (l.libelle||'').trim() || (l.num_serie||'').trim());
+}
+
+function renderPackLignes() {
+  const list = document.getElementById('pk-lignes-list');
+  if (!list) return;
+  if (!_packLignes.length) {
+    list.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:13px;border:1px dashed var(--border);border-radius:6px">
+      Aucun article — ajoutez des lignes ou reprenez les composants sérialisés de l'affaire</div>`;
+    return;
+  }
+  const origineTag = o => o === 'chapitre' ? '<span title="Repris d\'un chapitre de l\'affaire" style="font-size:10px;color:#1d4ed8">● chapitre</span>'
+                        : o === 'moteur' ? '<span title="Repris du Parc (moteur / sous-ensemble lié à l\'affaire)" style="font-size:10px;color:#7c3aed">● parc</span>' : '';
+  list.innerHTML = _packLignes.map((l, i) => `
+    <div style="background:var(--gray-bg);border:1px solid var(--border);border-radius:6px;padding:6px 10px;display:grid;grid-template-columns:1.1fr 1.8fr .5fr 1.1fr .6fr 26px;gap:6px;align-items:center">
+      <div style="position:relative">
+        <input class="form-control" style="font-size:13px" placeholder="Référence" autocomplete="off"
+          value="${escHtml(l.reference||'')}" oninput="onPackRefInput(${i}, this.value)" onblur="setTimeout(()=>hidePackRefResults(${i}),150)">
+        <div id="pk-ref-results-${i}" class="search-results" style="display:none;position:absolute;z-index:20;background:var(--surface);border:1px solid var(--border);border-radius:6px;width:260px;max-height:160px;overflow-y:auto"></div>
+      </div>
+      <input class="form-control" style="font-size:13px" placeholder="Désignation" value="${escHtml(l.libelle||'')}" oninput="_packLignes[${i}].libelle=this.value">
+      <input class="form-control" style="font-size:13px" type="number" min="0" step="1" value="${l.quantite ?? 1}" oninput="_packLignes[${i}].quantite=this.value">
+      <div>
+        <input class="form-control" style="font-size:13px;font-family:Consolas,monospace" placeholder="—" value="${escHtml(l.num_serie||'')}" oninput="_packLignes[${i}].num_serie=this.value">
+        ${origineTag(l.origine)}
+      </div>
+      <input class="form-control" style="font-size:13px" placeholder="—" value="${escHtml(l.colis||'')}" oninput="_packLignes[${i}].colis=this.value">
+      <button type="button" onclick="removePackLigne(${i})" style="background:none;border:none;color:var(--danger);font-size:16px;cursor:pointer;line-height:1" title="Supprimer">✕</button>
+    </div>`).join('');
+}
+
+function addPackLigne() {
+  _packLignes.push({ reference: '', libelle: '', num_serie: '', quantite: 1, colis: '', origine: '' });
+  renderPackLignes();
+  const inputs = document.querySelectorAll('#pk-lignes-list > div:last-child input');
+  if (inputs[0]) inputs[0].focus();
+}
+function removePackLigne(i) { _packLignes.splice(i, 1); renderPackLignes(); }
+
+let _packRefTimers = {};
+function onPackRefInput(i, val) {
+  _packLignes[i].reference = val;
+  _packLignes[i].piece_id = null;
+  clearTimeout(_packRefTimers[i]);
+  if (!val || val.length < 2) { hidePackRefResults(i); return; }
+  _packRefTimers[i] = setTimeout(async () => {
+    try {
+      const results = await GET(`/pieces?search=${encodeURIComponent(val)}&ref_only=true&limit=15`);
+      const box = document.getElementById(`pk-ref-results-${i}`);
+      if (!box) return;
+      if (!results.length) { box.style.display = 'none'; return; }
+      box.innerHTML = results.map(p => `
+        <div style="padding:6px 10px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--border)"
+          onmousedown="pickPackPiece(${i}, ${_qs(p.id)}, ${_qs(p.reference)}, ${_qs(p.libelle||'')})">
+          <strong>${escHtml(p.reference)}</strong>${p.libelle ? ' — '+escHtml(p.libelle) : ''}
+        </div>`).join('');
+      box.style.display = 'block';
+    } catch(e) { /* recherche best-effort */ }
+  }, 250);
+}
+function hidePackRefResults(i) {
+  const box = document.getElementById(`pk-ref-results-${i}`);
+  if (box) box.style.display = 'none';
+}
+function pickPackPiece(i, id, ref, libelle) {
+  const l = _packLignes[i];
+  l.piece_id = id; l.reference = ref;
+  if (!l.libelle) l.libelle = libelle;
+  renderPackLignes();
+}
+
+async function savePackaging(packId, thenPdf) {
+  const v = id => (document.getElementById(id)?.value || '').trim();
+  const body = {
+    affaire_id: _packAffaireId,
+    statut: v('pk-statut') || 'Brouillon',
+    destinataire_nom: v('pk-dest-nom'), destinataire_rue: v('pk-dest-rue'),
+    destinataire_code_postal: v('pk-dest-cp'), destinataire_ville: v('pk-dest-ville'),
+    destinataire_pays: v('pk-dest-pays'), destinataire_contact: v('pk-dest-contact'),
+    destinataire_tel: v('pk-dest-tel'), destinataire_email: v('pk-dest-email'),
+    expediteur_nom: v('pk-exp-nom'), expediteur_email: v('pk-exp-email'), expediteur_tel: v('pk-exp-tel'),
+    date_expedition: fromInputDate(v('pk-date-exp')),
+    date_livraison_prevue: fromInputDate(v('pk-date-liv')),
+    transporteur: v('pk-transporteur'), num_suivi: v('pk-suivi'),
+    nb_colis: parseInt(v('pk-nb-colis')) || 0,
+    poids_total: v('pk-poids'), dimensions: v('pk-dimensions'),
+    observations: v('pk-observations'), notes: v('pk-notes'),
+    lignes: _packLignes.filter(_packLigneNonVide).map((l, i) => ({
+      piece_id: l.piece_id || null,
+      reference: l.reference || '', libelle: l.libelle || '', num_serie: l.num_serie || '',
+      quantite: parseFloat(l.quantite) || 0, colis: l.colis || '', origine: l.origine || '', ordre: i,
+    })),
+  };
+  const btn = document.getElementById('pk-save-btn');
+  btn.disabled = true; btn.textContent = '…';
+  let saved = null;
+  try {
+    if (packId) {
+      saved = await PUT(`/packagings/${packId}`, body);
+      toast('Bon de livraison mis à jour', 'success');
+    } else {
+      saved = await POST('/packagings', body);
+      // Les enregistrements suivants mettent à jour ce même bon
+      btn.dataset.id = saved.id;
+      const h2 = btn.closest('.modal')?.querySelector('.modal-header h2');
+      if (h2) h2.textContent = `✏️ Bon de livraison ${saved.num_bl}`;
+      toast(`Bon de livraison ${saved.num_bl} créé`, 'success');
+    }
+    _refreshPackagingCount();
+  } catch(e) {
+    toast(e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Enregistrer';
+  }
+  if (saved && thenPdf) await generatePackagingPdf(saved.id, saved.num_bl);
+  return saved;
+}
+
+function duplicatePackaging(packId) {
+  const src = (state.packagings || []).find(p => p.id === packId);
+  if (!src) return;
+  openPackagingModal(null, { ...src, statut: 'Brouillon', date_expedition: '', num_suivi: '' });
+  toast("Bon de livraison dupliqué, vérifiez les informations avant d'enregistrer", 'info');
+}
+
+async function deletePackaging(packId) {
+  const ok = await confirm('Supprimer ce bon de livraison ?', 'Cette action est irréversible.');
+  if (!ok) return;
+  try {
+    await DEL(`/packagings/${packId}`);
+    toast('Bon de livraison supprimé', 'success');
+    await _refreshPackagingCount();
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function generatePackagingPdf(packId, numBl, imprimer) {
+  try {
+    const resp = await fetch(`${API_BASE}/packagings/${packId}/pdf`);
+    if (!resp.ok) { const txt = await resp.text(); throw new Error(txt); }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    if (imprimer) { _printPdfUrl(url); return; }
+    const num = numBl || (state.packagings || []).find(p => p.id === packId)?.num_bl || 'BL';
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${num.replace(/\//g, '-')}.pdf`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast('Bon de livraison PDF téléchargé (archivé dans le dossier affaire)', 'success');
+  } catch(e) {
+    toast('Erreur PDF : ' + e.message, 'error');
+  }
+}
+
+// Ouvre la boîte d'impression du navigateur sur un PDF (iframe caché)
+function _printPdfUrl(url) {
+  document.getElementById('pdf-print-frame')?.remove();
+  const f = document.createElement('iframe');
+  f.id = 'pdf-print-frame';
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0';
+  f.onload = () => {
+    try { f.contentWindow.focus(); f.contentWindow.print(); }
+    catch(e) { window.open(url, '_blank'); }
+  };
+  f.src = url;
+  document.body.appendChild(f);
+}
+
+/* ── Onglet « Packaging » de la fiche affaire : pièces livrées avec le moteur ── */
+function renderPackagingTab() {
+  const el = document.getElementById('tab-content');
+  el.innerHTML = '<div style="padding:40px;text-align:center"><div class="spinner spinner-dark"></div></div>';
+  return _refreshPackagingCount();
+}
+
+function _packagingTabHtml(packs) {
+  return `
+  <div class="panel">
+    <div class="panel-header">
+      <span class="panel-title">Pièces livrées avec le moteur</span>
+      <button class="btn btn-primary btn-sm no-print" onclick="openPackagingModal()"
+        title="Pré-rempli avec le client, la livraison et les composants sérialisés de l'affaire">+ Nouveau bon de livraison</button>
+    </div>
+    <div class="panel-body">
+      ${packs.length ? packs.map(p => `
+      <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:12px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--border)">
+          <strong>${escHtml(p.num_bl)}</strong> ${packStatutBadge(p.statut)}
+          <span style="flex:1;font-size:12px;color:var(--text-muted)">${escHtml([p.destinataire_nom, p.destinataire_ville, p.date_expedition].filter(Boolean).join(' · '))}</span>
+          <span class="no-print" style="white-space:nowrap">
+            <button class="btn-icon" title="Imprimer" onclick="generatePackagingPdf('${p.id}', ${_qs(p.num_bl)}, true)">🖨</button>
+            <button class="btn-icon" title="Télécharger le PDF" onclick="generatePackagingPdf('${p.id}', ${_qs(p.num_bl)})">📄</button>
+            <button class="btn-icon" title="Modifier" onclick="openPackagingModal('${p.id}')">✏️</button>
+            <button class="btn-icon" title="Dupliquer" onclick="duplicatePackaging('${p.id}')">📑</button>
+            <button class="btn-icon red" title="Supprimer" onclick="deletePackaging('${p.id}')">🗑</button>
+          </span>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead><tr style="background:var(--gray-bg);font-size:11px;color:var(--text-muted)">
+            <th style="padding:5px 12px;text-align:left;width:25%">Référence</th>
+            <th style="padding:5px 12px;text-align:left">Désignation</th>
+            <th style="padding:5px 12px;text-align:center;width:60px">Qté</th>
+            <th style="padding:5px 12px;text-align:left;width:22%">N° de série</th>
+          </tr></thead>
+          <tbody>${p.lignes.map(l => `<tr style="border-top:1px solid var(--border)">
+            <td style="padding:6px 12px">${escHtml(l.reference||'—')}</td>
+            <td style="padding:6px 12px">${escHtml(l.libelle||'—')}</td>
+            <td style="padding:6px 12px;text-align:center">${Number(l.quantite).toLocaleString('fr-FR')}</td>
+            <td style="padding:6px 12px;font-family:Consolas,monospace;font-size:12px">${escHtml(l.num_serie||'—')}</td>
+          </tr>`).join('') || '<tr><td colspan="4" style="padding:12px;text-align:center;color:var(--text-muted)">Aucun article</td></tr>'}</tbody>
+        </table>
+      </div>`).join('')
+      : '<div class="empty-state"><h3>Aucun bon de livraison</h3><p>Référencez ici les pièces livrées avec le moteur.</p></div>'}
+    </div>
+  </div>`;
+}
+
+// Recharge les bons de l'affaire ouverte : compteur de l'onglet, et son contenu s'il est affiché
+async function _refreshPackagingCount() {
+  const id = state.currentId;
+  if (!id) return;
+  const affiche = () => state.view === 'detail' && state.currentId === id;
+  const tab = () => affiche() && state.activeTab === 'packaging' ? document.getElementById('tab-content') : null;
+  try {
+    const packs = await GET(`/packagings?affaire_id=${id}`);
+    if (!affiche()) return;
+    state.packagings = packs;
+    const el = document.getElementById('affaire-pack-count');
+    if (el) el.textContent = packs.length;
+    if (tab()) tab().innerHTML = _packagingTabHtml(packs);
+  } catch(e) {
+    if (tab()) tab().innerHTML = `<div class="empty-state"><div class="icon">⚠️</div><h3>Erreur</h3><p>${escHtml(e.message)}</p></div>`;
+  }
+}
+
+/* ═══════════════════════════════════════════════
+   STATISTIQUES MOTEURS — GET /affaires/stats/moteurs : une ligne par moteur
+   lié à une affaire (ou tout le Parc). Rien n'est ressaisi dans l'affaire :
+   marque, modèle… viennent du moteur lié. Filtres et graphiques sont calculés
+   ici, sur les mêmes lignes filtrées, pour que tous les chiffres concordent.
+═══════════════════════════════════════════════ */
+// [champ, titre, propre à l'affaire (masqué sur tout le Parc)]
+const SM_DIMS = [
+  ['marque', 'Marque'], ['type_moteur', 'Modèle'], ['application', 'Application'],
+  ['typologie', 'Typologie'], ['client_nom', 'Client'], ['navire', 'Navire / machine'],
+  ['charge_affaire', "Chargé d'affaire", true], ['resp_technique', 'Référent technique', true],
+  ['commercial', 'Commercial', true], ['fournisseur', 'Fournisseur', true],
+  ['statut', "Statut de l'affaire", true], ['complexite', 'Complexité', true],
+  ['annee', "Année de l'affaire", true],
+];
+// [clé, libellé, propre à l'affaire]
+const SM_MESURES = [
+  ['moteurs', 'Nombre de moteurs'], ['affaires', "Nombre d'affaires", true],
+  ['ca', 'Montant HT des affaires', true], ['interventions', "Nombre d'interventions"],
+];
+const SM_DATES = [['date_debut', "Début de l'affaire"], ['date_achat', "Date d'achat"], ['date_livraison', 'Livraison']];
+const SM_COLS = [
+  ['num_serie', 'N° de série'], ['marque', 'Marque'], ['type_moteur', 'Modèle'],
+  ['application', 'Application'], ['typologie', 'Typologie'], ['client_nom', 'Client'],
+  ['num_affaire', 'Affaire', true], ['charge_affaire', "Chargé d'affaire", true],
+  ['date_debut', 'Début', true], ['date_livraison', 'Livraison', true],
+  ['nb_interventions', 'Interv.'], ['statut', 'Statut', true],
+];
+const SM_COULEURS = ['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#008a17','#6a4ce2','#ec4647'];
+const SM_GRIS = '#9ca3af', SM_GRIS_CLAIR = '#d1d5db', SM_VIDE = '∅';
+const SM_RAMPE = ['#cce3fd','#b6d5f8','#9dc8f7','#84b9f3','#6aabf1','#519ced','#338ced'];
+const SM_MAX_BARRES = 10, SM_MAX_TABLE = 200;
+const SM_NOTE_CA = "Le montant HT d'une affaire est réparti à parts égales entre ses moteurs.";
+
+const _smDefaut = () => ({
+  filtres: {}, recherche: '', du: '', au: '', baseDate: 'date_debut', sousEns: false,
+  mesure: 'moteurs', pas: 'mois', decoupe: 'marque', croisL: 'marque', croisC: 'application',
+  tri: '', triDesc: false, deplies: new Set(), tableComplete: false,
+});
+let _sm = { ..._smDefaut(), parc: false, data: null };
+let _smChargement = 0;
+
+const _smDims = () => SM_DIMS.filter(d => !(_sm.parc && d[2]));
+const _smTitre = dim => SM_DIMS.find(d => d[0] === dim)[1];
+const _smLabel = k => k === SM_VIDE ? 'Non renseigné' : k;
+const _smIsoFr = iso => iso ? iso.split('-').reverse().join('/') : '';
+const _smPluriel = (n, mot) => `${n.toLocaleString('fr-FR')} ${mot}${n > 1 ? 's' : ''}`;
+
+async function showStatsMoteurs() {
+  state.view = 'statsmoteurs';
+  state.currentId = null;
+  renderNav();
+  _pushNavState();
+  document.getElementById('topbar-title').textContent = 'Statistiques moteurs';
+  document.getElementById('topbar-actions').innerHTML =
+    `<button class="topbar-btn" onclick="exportStatsMoteursXlsx()" title="Moteurs affichés, avec les filtres en cours">⬇ Export Excel</button>`;
+  document.getElementById('content').innerHTML =
+    '<div style="padding:60px;text-align:center"><div class="spinner spinner-dark"></div></div>';
+  await _smCharger();
+}
+
+async function _smCharger() {
+  const n = ++_smChargement;
+  try {
+    const data = await GET(`/affaires/stats/moteurs?tout_le_parc=${_sm.parc}`);
+    if (n !== _smChargement || state.view !== 'statsmoteurs') return;
+    _sm.data = data;
+    _smCadre();
+    _smMaj();
+  } catch(e) {
+    if (n !== _smChargement || state.view !== 'statsmoteurs') return;
+    document.getElementById('content').innerHTML =
+      `<div class="empty-state"><div class="icon">⚠️</div><h3>Erreur</h3><p>${escHtml(e.message)}</p></div>`;
+  }
+}
+
+/* ── Filtrage et mesures ── */
+// sauf : champ dont on ignore le filtre (pour compter les choix de sa propre liste)
+function _smLignes(sauf) {
+  const q = _sm.recherche.trim().toLowerCase();
+  const f = Object.entries(_sm.filtres).filter(([k, v]) => v && k !== sauf);
+  return _sm.data.lignes.filter(l => {
+    if (!_sm.sousEns && l.sous_ensemble) return false;
+    if (!f.every(([k, v]) => (l[k] || SM_VIDE) === v)) return false;
+    const d = l[_sm.baseDate];
+    if (!_sm.parc && ((_sm.du && (!d || d < _sm.du)) || (_sm.au && (!d || d > _sm.au)))) return false;
+    return !q || [l.num_serie, l.marque, l.type_moteur, l.client_nom, l.navire, l.num_affaire, l.nom_projet]
+      .some(v => (v || '').toLowerCase().includes(q));
+  });
+}
+
+// Un bon d'intervention peut concerner plusieurs moteurs : on compte les bons distincts
+const _smNbInterv = lignes => new Set(lignes.flatMap(l => l.interventions)).size;
+
+function _smVal(lignes) {
+  if (_sm.mesure === 'affaires') return new Set(lignes.map(l => l.affaire_id).filter(Boolean)).size;
+  if (_sm.mesure === 'ca') return lignes.reduce((s, l) => s + l.part_ht, 0);
+  if (_sm.mesure === 'interventions') return _smNbInterv(lignes);
+  return lignes.length;
+}
+function _smEur(v) {
+  if (v >= 1e6) return (v / 1e6).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' M€';
+  if (v >= 1e3) return Math.round(v / 1e3).toLocaleString('fr-FR') + ' k€';
+  return Math.round(v).toLocaleString('fr-FR') + ' €';
+}
+const _smFmt = v => _sm.mesure === 'ca' ? _smEur(v) : v.toLocaleString('fr-FR');
+
+// Infobulle : la valeur d'abord, puis le détail
+function _smTip(titre, lignes, total) {
+  const v = _smVal(lignes);
+  const nbAff = new Set(lignes.map(l => l.affaire_id).filter(Boolean)).size;
+  return [
+    `${titre} : ${_sm.mesure === 'ca' ? fmtEur(v) + ' HT' : v.toLocaleString('fr-FR')}${total ? ` (${Math.round(v / total * 100)} %)` : ''}`,
+    _sm.mesure !== 'moteurs' ? _smPluriel(lignes.length, 'moteur') : '',
+    !_sm.parc && _sm.mesure !== 'affaires' ? _smPluriel(nbAff, 'affaire') : '',
+  ].filter(Boolean).join('\n');
+}
+function _smGrouper(lignes, dim) {
+  const par = new Map();
+  lignes.forEach(l => { const k = l[dim] || SM_VIDE; par.has(k) ? par.get(k).push(l) : par.set(k, [l]); });
+  return par;
+}
+// Groupes triés (valeur décroissante, ou année décroissante), « Non renseigné » à la fin
+function _smClasser(lignes, dim) {
+  return [..._smGrouper(lignes, dim)].map(([k, ls]) => ({ k, ls, v: _smVal(ls) }))
+    .sort((a, b) => (a.k === SM_VIDE) - (b.k === SM_VIDE)
+      || (dim === 'annee' ? b.k.localeCompare(a.k) : b.v - a.v || a.k.localeCompare(b.k, 'fr')));
+}
+
+/* ── Actions ── */
+function _smSet(cle, val) { _sm[cle] = val; _smMaj(); }
+function _smFiltrer(dim, val) {          // un second clic retire le filtre
+  _sm.filtres[dim] = _sm.filtres[dim] === val ? '' : val;
+  _smMaj();
+}
+function _smCroiser(dl, vl, dc, vc) { _sm.filtres[dl] = vl; _sm.filtres[dc] = vc; _smMaj(); }
+function _smPeriode(du, au) {
+  if (_sm.du === du && _sm.au === au) du = au = '';
+  _sm.du = du; _sm.au = au;
+  document.getElementById('sm-du').value = du;
+  document.getElementById('sm-au').value = au;
+  _smMaj();
+}
+function _smPerimetre(parc) {
+  if (_sm.parc === parc) return;
+  _sm = { ..._smDefaut(), parc, data: _sm.data, sousEns: _sm.sousEns };
+  _smCharger();
+}
+function _smReset() {
+  _sm = { ..._sm, filtres: {}, recherche: '', du: '', au: '', sousEns: false };
+  _smCadre();
+  _smMaj();
+}
+function _smTrier(col) {
+  _sm.triDesc = _sm.tri === col ? !_sm.triDesc : false;
+  _sm.tri = col;
+  _smMaj();
+}
+function _smDeplier(dim) {
+  _sm.deplies.has(dim) ? _sm.deplies.delete(dim) : _sm.deplies.add(dim);
+  _smMaj();
+}
+
+/* ── Cadre fixe : posé une fois, les champs gardent donc le focus pendant la saisie ── */
+function _smCadre() {
+  const sel = (cle, liste) => `<select class="form-control" onchange="_smSet('${cle}', this.value)">${liste.map(([k, t]) =>
+    `<option value="${k}" ${k === _sm[cle] ? 'selected' : ''}>${escHtml(t)}</option>`).join('')}</select>`;
+  const dims = _smDims();
+  const an = new Date().getFullYear();
+  const raccourcis = [an + 1, an, an - 1].map(a => [a, `${a}-01-01`, `${a}-12-31`]);
+  document.getElementById('content').innerHTML = `
+  <div class="panel sm-filtres">
+    <div class="sm-ligne">
+      <div class="list-filters" role="group" aria-label="Périmètre">
+        <button class="list-filter-btn ${_sm.parc ? '' : 'active'}" onclick="_smPerimetre(false)">Moteurs des affaires</button>
+        <button class="list-filter-btn ${_sm.parc ? 'active' : ''}" onclick="_smPerimetre(true)">Tout le Parc</button>
+      </div>
+      <div class="list-search-wrap"><span class="list-search-icon">🔍</span>
+        <input type="text" id="sm-recherche" value="${escHtml(_sm.recherche)}" placeholder="N° de série, modèle, client, navire, affaire…"
+          oninput="_smSet('recherche', this.value)"></div>
+      <label>Mesure ${sel('mesure', SM_MESURES.filter(m => !(_sm.parc && m[2])))}</label>
+    </div>
+    ${_sm.parc ? '' : `<div class="sm-ligne">
+      <label>Période sur ${sel('baseDate', SM_DATES)}</label>
+      <label>du <input class="form-control" type="date" id="sm-du" value="${_sm.du}" onchange="_smSet('du', this.value)"></label>
+      <label>au <input class="form-control" type="date" id="sm-au" value="${_sm.au}" onchange="_smSet('au', this.value)"></label>
+      <span class="list-filters">${raccourcis.map(([t, du, au]) =>
+        `<button class="list-filter-btn" data-periode="${du}|${au}" onclick="_smPeriode('${du}','${au}')">${t}</button>`).join('')}</span>
+    </div>`}
+    <div class="sm-selects">${dims.map(([d, t]) => `<label>${escHtml(t)}
+      <select class="form-control" data-sm-dim="${d}" onchange="_sm.filtres['${d}']=this.value;_smMaj()"></select></label>`).join('')}</div>
+    <div class="sm-ligne">
+      <label style="cursor:pointer"><input type="checkbox" ${_sm.sousEns ? 'checked' : ''} onchange="_smSet('sousEns', this.checked)">
+        Inclure les sous-ensembles (inverseurs, alternateurs…)</label>
+      <span id="sm-puces" class="list-filters"></span>
+    </div>
+  </div>
+  <div class="kpi-grid" id="sm-kpi"></div>
+  ${_sm.parc ? '' : `<div class="panel sm-bloc">
+    <div class="panel-header"><span class="panel-title">Évolution dans le temps</span>
+      <span class="sm-reglages">
+        <label>par ${sel('pas', [['mois', 'mois'], ['trimestre', 'trimestre'], ['annee', 'année']])}</label>
+        <label>couleur ${sel('decoupe', [['', 'Aucune'], ...dims])}</label>
+      </span></div>
+    <div class="panel-body" id="sm-evolution"></div>
+  </div>`}
+  <div class="panel sm-bloc">
+    <div class="panel-header"><span class="panel-title">Tableau croisé</span>
+      <span class="sm-reglages">
+        <label>lignes ${sel('croisL', dims)}</label>
+        <label>colonnes ${sel('croisC', dims)}</label>
+      </span></div>
+    <div class="panel-body" id="sm-croise" style="overflow-x:auto"></div>
+  </div>
+  <div class="sm-grid" id="sm-barres"></div>
+  <div id="sm-detail"></div>
+  ${_smSansMoteur()}`;
+}
+
+function _smMaj() {
+  const lignes = _smLignes();
+  const maj = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+  // Listes : choix restants compte tenu des autres filtres, avec leur nombre de moteurs
+  document.querySelectorAll('[data-sm-dim]').forEach(s => {
+    const dim = s.dataset.smDim, val = _sm.filtres[dim] || '';
+    const n = _smGrouper(_smLignes(dim), dim);
+    if (val && !n.has(val)) n.set(val, []);
+    const cles = [...n.keys()].sort((a, b) => (a === SM_VIDE) - (b === SM_VIDE) || a.localeCompare(b, 'fr', { numeric: true }));
+    s.innerHTML = '<option value="">Tous</option>' + cles.map(k =>
+      `<option value="${escHtml(k)}" ${k === val ? 'selected' : ''}>${escHtml(_smLabel(k))} (${n.get(k).length})</option>`).join('');
+    s.classList.toggle('sm-actif', !!val);
+  });
+  document.querySelectorAll('[data-periode]').forEach(b =>
+    b.classList.toggle('active', b.dataset.periode === `${_sm.du}|${_sm.au}`));
+  const puces = _smDims().filter(([d]) => _sm.filtres[d]).map(([d, t]) =>
+    `<button class="list-filter-btn active" onclick="_smFiltrer('${d}', ${_qs(_sm.filtres[d])})" title="Retirer ce filtre">${escHtml(t)} : ${escHtml(_smLabel(_sm.filtres[d]))} ✕</button>`);
+  if (puces.length || _sm.recherche || _sm.du || _sm.au || _sm.sousEns)
+    puces.push('<button class="btn btn-ghost btn-sm" onclick="_smReset()">Réinitialiser les filtres</button>');
+  maj('sm-puces', puces.join(''));
+  maj('sm-kpi', _smKpi(lignes));
+  if (!_sm.parc) maj('sm-evolution', _smEvolution(lignes));
+  maj('sm-croise', _smCroise(lignes));
+  maj('sm-barres', _smDims().map(([d, t]) => _smBarres(d, t, lignes)).join(''));
+  maj('sm-detail', _smDetail(lignes));
+}
+
+/* ── Indicateurs ── */
+function _smKpi(lignes) {
+  const uniques = d => new Set(lignes.map(l => l[d]).filter(Boolean)).size;
+  const nbAff = uniques('affaire_id');
+  const kpi = (c, l, v, s) => `<div class="kpi-card ${c}"><div class="kpi-label">${l}</div><div class="kpi-value">${v}</div><div class="kpi-sub">${s}</div></div>`;
+  const cartes = [kpi('blue', 'Moteurs', lignes.length.toLocaleString('fr-FR'),
+    `${_smPluriel(uniques('marque'), 'marque')}, ${_smPluriel(uniques('type_moteur'), 'modèle')}`)];
+  if (_sm.parc) {
+    const lies = lignes.filter(l => l.affaire_id).length;
+    cartes.push(kpi('gray', 'Clients', uniques('client_nom').toLocaleString('fr-FR'), 'équipés'),
+                kpi('gray', 'Liés à une affaire', lies, `${lignes.length ? Math.round(lies / lignes.length * 100) : 0} % des moteurs`));
+  } else {
+    const affaires = [...new Map(lignes.map(l => [l.affaire_id, l])).values()];
+    const delais = affaires.filter(l => l.date_debut && l.date_livraison && l.date_livraison >= l.date_debut)
+      .map(l => (new Date(l.date_livraison) - new Date(l.date_debut)) / 86400000);
+    const sansPrix = affaires.filter(l => !l.prix_ht).length;
+    cartes.push(
+      kpi('gray', 'Affaires', nbAff, `${nbAff ? (lignes.length / nbAff).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) : 0} moteur(s) par affaire`),
+      kpi('green', 'Montant HT', _smEur(lignes.reduce((s, l) => s + l.part_ht, 0)),
+        sansPrix ? `${_smPluriel(sansPrix, 'affaire')} sans prix` : 'réparti entre les moteurs'),
+      kpi('gray', 'Délai moyen', delais.length ? Math.round(delais.reduce((s, d) => s + d, 0) / delais.length) + ' j' : '—',
+        `début → livraison, ${_smPluriel(delais.length, 'affaire')}`));
+  }
+  cartes.push(kpi('gray', 'Interventions', _smNbInterv(lignes).toLocaleString('fr-FR'),
+    `sur ${_smPluriel(lignes.filter(l => l.nb_interventions).length, 'moteur')}`));
+  return cartes.join('');
+}
+
+/* ── Évolution : colonnes empilées ── */
+function _smPas(iso) {
+  const [a, m] = iso.split('-').map(Number);
+  return _sm.pas === 'annee' ? a : _sm.pas === 'trimestre' ? a * 4 + Math.floor((m - 1) / 3) : a * 12 + m - 1;
+}
+function _smPasInfos(i) {
+  const iso = (a, m, j) => `${a}-${String(m).padStart(2, '0')}-${String(j).padStart(2, '0')}`;
+  const parAn = { annee: 1, trimestre: 4, mois: 12 }[_sm.pas], a = Math.floor(i / parAn), r = i % parAn;
+  const m1 = r * 12 / parAn + 1, m2 = m1 + 12 / parAn - 1;
+  const label = _sm.pas === 'annee' ? String(a) : _sm.pas === 'trimestre' ? `T${r + 1} ${a}`
+    : `${['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'][r]} ${String(a).slice(2)}`;
+  return { label, du: iso(a, m1, 1), au: iso(a, m2, new Date(a, m2, 0).getDate()) };
+}
+
+function _smEvolution(lignes) {
+  const datees = lignes.filter(l => l[_sm.baseDate]);
+  if (!datees.length) return '<div class="sm-vide">Aucune date renseignée pour ces moteurs</div>';
+  const par = new Map();
+  datees.forEach(l => { const i = _smPas(l[_sm.baseDate]); par.has(i) ? par.get(i).push(l) : par.set(i, [l]); });
+  let pas = [...par.keys()].sort((a, b) => a - b);
+  const min = pas[0], max = pas[pas.length - 1];
+  // Périodes vides affichées aussi, sauf si une date erronée étire l'axe
+  const continu = max - min < 60;
+  if (continu) pas = Array.from({ length: max - min + 1 }, (_, i) => min + i);
+
+  // Une affaire ou un bon peut toucher plusieurs marques : l'empiler le compterait plusieurs fois
+  const empile = _sm.decoupe && !['affaires', 'interventions'].includes(_sm.mesure);
+  // Couleurs fixées sur l'ensemble des moteurs : un filtre ne les change pas
+  const rang = empile ? [..._smGrouper(_sm.data.lignes.filter(l => _sm.sousEns || !l.sous_ensemble), _sm.decoupe)]
+    .filter(([k]) => k !== SM_VIDE).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], 'fr'))
+    .slice(0, SM_COULEURS.length).map(([k]) => k) : [];
+  const serieDe = l => { const k = l[_sm.decoupe]; return !k ? SM_VIDE : rang.includes(k) ? k : 'Autres'; };
+  const series = empile ? [...rang, 'Autres', SM_VIDE].filter(s => datees.some(l => serieDe(l) === s)) : [''];
+  const couleur = s => s === '' ? 'var(--accent)' : s === 'Autres' ? SM_GRIS : s === SM_VIDE ? SM_GRIS_CLAIR : SM_COULEURS[rang.indexOf(s)];
+
+  const cols = pas.map(i => {
+    const ls = par.get(i) || [];
+    return { ..._smPasInfos(i), ls, v: _smVal(ls),
+      segs: series.map(s => ({ s, v: _smVal(empile ? ls.filter(l => serieDe(l) === s) : ls) })).filter(x => x.v > 0) };
+  });
+  const maxV = Math.max(...cols.map(c => c.v)) || 1;
+  const sansDate = lignes.length - datees.length;
+  return `
+  ${empile ? `<div class="sm-legende">${series.map(s => `<span><i style="background:${couleur(s)}"></i>${escHtml(_smLabel(s))}</span>`).join('')}</div>` : ''}
+  <div class="sm-cols">${cols.map(c => {
+    const tip = [_smTip(c.label, c.ls), ...(empile ? c.segs.map(x => `${_smLabel(x.s)} : ${_smFmt(x.v)}`) : [])].join('\n');
+    return `<button type="button" class="sm-col${_sm.du === c.du && _sm.au === c.au ? ' active' : ''}" data-tip="${escHtml(tip)}" ${c.ls.length ? '' : 'disabled'}
+      aria-label="${escHtml(tip)}" onclick="_smPeriode('${c.du}','${c.au}')">
+      <span class="sm-col-val">${c.v ? _smFmt(c.v) : ''}</span>
+      <span class="sm-pile" style="height:${c.v / maxV * 190}px">${[...c.segs].reverse().map(x =>
+        `<span style="flex:${x.v} 1 0;background:${couleur(x.s)}"></span>`).join('')}</span>
+      <span class="sm-col-label">${escHtml(c.label)}</span></button>`;
+  }).join('')}</div>
+  <div class="sm-note">${[
+    sansDate ? `${_smPluriel(sansDate, 'moteur')} sans date, non représenté${sansDate > 1 ? 's' : ''}.` : '',
+    continu ? '' : 'Les périodes sans moteur ne sont pas affichées.',
+    _sm.decoupe && !empile ? "Pas de couleurs pour cette mesure : une affaire ou une intervention peut relever de plusieurs catégories." : '',
+    _sm.mesure === 'ca' ? SM_NOTE_CA : '', 'Cliquer une colonne pour filtrer sur cette période.'].filter(Boolean).join(' ')}</div>`;
+}
+
+/* ── Tableau croisé ── */
+function _smCroise(lignes) {
+  const dl = _sm.croisL, dc = _sm.croisC;
+  if (dl === dc) return '<div class="sm-vide">Choisissez deux critères différents</div>';
+  if (!lignes.length) return '<div class="sm-vide">Aucun moteur pour ces filtres</div>';
+  const limiter = (dim, max) => {
+    const g = _smClasser(lignes, dim);
+    if (g.length <= max) return g;
+    const vide = g.filter(x => x.k === SM_VIDE), pleins = g.filter(x => x.k !== SM_VIDE);
+    const n = max - 1 - vide.length, reste = pleins.slice(n);
+    return [...pleins.slice(0, n), { k: null, nb: reste.length, ls: reste.flatMap(x => x.ls) }, ...vide];
+  };
+  const L = limiter(dl, 15), C = limiter(dc, 9);
+  const titre = g => g.k === null ? `Autres (${g.nb})` : _smLabel(g.k);
+  const cellules = L.map(r => { const s = new Set(r.ls); return C.map(c => c.ls.filter(l => s.has(l))); });
+  const max = Math.max(...cellules.flat().map(_smVal)) || 1;
+  const entete = g => `<th title="${escHtml(titre(g))}">${escHtml(titre(g))}</th>`;
+  return `<table class="sm-croise">
+    <thead><tr><th>${escHtml(_smTitre(dl))}</th>${C.map(entete).join('')}<th>Total</th></tr></thead>
+    <tbody>${L.map((r, i) => `<tr>${entete(r)}${C.map((c, j) => {
+      const ls = cellules[i][j], v = _smVal(ls);
+      if (!ls.length) return '<td class="vide">·</td>';
+      const fond = v ? SM_RAMPE[Math.min(SM_RAMPE.length - 1, Math.floor(v / max * SM_RAMPE.length))] : 'transparent';
+      return `<td style="background:${fond}"><button type="button" ${r.k !== null && c.k !== null
+        ? `onclick="_smCroiser('${dl}', ${_qs(r.k)}, '${dc}', ${_qs(c.k)})"` : 'disabled'}
+        data-tip="${escHtml(_smTip(`${titre(r)} × ${titre(c)}`, ls))}">${_smFmt(v)}</button></td>`;
+    }).join('')}<td class="total">${_smFmt(_smVal(r.ls))}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><th>Total</th>${C.map(c => `<td class="total">${_smFmt(_smVal(c.ls))}</td>`).join('')}<td class="total">${_smFmt(_smVal(lignes))}</td></tr></tfoot>
+  </table>`;
+}
+
+/* ── Répartitions ── */
+function _smBarres(dim, titre, lignes) {
+  let g = _smClasser(lignes, dim);
+  if (!g.some(x => x.k !== SM_VIDE)) return '';      // rien de renseigné : pas de graphique vide
+  const total = _smVal(lignes), deplie = _sm.deplies.has(dim);
+  const pleins = g.filter(x => x.k !== SM_VIDE), vide = g.filter(x => x.k === SM_VIDE);
+  const long = pleins.length > SM_MAX_BARRES;
+  if (long && !deplie) {
+    const reste = pleins.slice(SM_MAX_BARRES - 1), ls = reste.flatMap(x => x.ls);
+    g = [...pleins.slice(0, SM_MAX_BARRES - 1), { k: null, nb: reste.length, ls, v: _smVal(ls) }, ...vide];
+  }
+  const max = Math.max(...g.map(x => x.v)) || 1;
+  return `<div class="panel">
+    <div class="panel-header"><span class="panel-title">${escHtml(titre)}</span>
+      ${long ? `<button class="btn btn-ghost btn-xs" style="margin-left:auto" onclick="_smDeplier('${dim}')">${deplie ? 'Réduire' : `Tout voir (${pleins.length})`}</button>` : ''}</div>
+    <div class="panel-body sm-barres">${g.map(x => {
+      const label = x.k === null ? `Autres (${x.nb})` : _smLabel(x.k), actif = x.k !== null && _sm.filtres[dim] === x.k;
+      return `<button type="button" class="sm-bar${actif ? ' active' : ''}" data-tip="${escHtml(_smTip(label, x.ls, total))}"
+        ${x.k === null ? `onclick="_smDeplier('${dim}')"` : `aria-pressed="${actif}" onclick="_smFiltrer('${dim}', ${_qs(x.k)})"`}>
+        <span class="sm-label">${escHtml(label)}</span>
+        <span class="sm-track"><span class="sm-fill${x.k === null || x.k === SM_VIDE ? ' gris' : ''}" style="width:${x.v / max * 100}%"></span></span>
+        <span class="sm-val">${_smFmt(x.v)} <small>${total ? Math.round(x.v / total * 100) : 0} %</small></span></button>`;
+    }).join('')}</div></div>`;
+}
+
+/* ── Détail ── */
+function _smTriees(lignes) {
+  const col = _sm.tri, sens = _sm.triDesc ? -1 : 1;
+  if (!col) return lignes;
+  return [...lignes].sort((a, b) => {
+    const x = a[col], y = b[col];
+    if (typeof x === 'number') return sens * (x - y);
+    if (!x !== !y) return x ? -1 : 1;                 // vides toujours en bas
+    return sens * String(x || '').localeCompare(String(y || ''), 'fr', { numeric: true });
+  });
+}
+function _smDetail(lignes) {
+  const cols = SM_COLS.filter(c => !(_sm.parc && c[2]));
+  const visibles = _smTriees(lignes).slice(0, _sm.tableComplete ? undefined : SM_MAX_TABLE);
+  const cell = (l, c) => {
+    if (c === 'num_serie') return escHtml(l.num_serie) + (l.sous_ensemble ? ' <span class="td-muted" style="font-size:11px">sous-ens.</span>' : '');
+    if (c === 'num_affaire') return l.num_affaire ? escHtml(l.num_affaire) + (l.nom_projet ? ' — ' + escHtml(l.nom_projet) : '') : '—';
+    if (c === 'statut') return l.statut ? statusBadge(l.statut) : '—';
+    if (c === 'nb_interventions') return l.nb_interventions;
+    if (c.startsWith('date_')) return _smIsoFr(l[c]) || '—';
+    return escHtml(l[c] || '—');
+  };
+  return `<div class="panel" style="margin-top:16px">
+    <div class="panel-header"><span class="panel-title">Détail — ${_smPluriel(lignes.length, 'moteur')}</span></div>
+    <div class="affaire-table-wrap" style="border:none;box-shadow:none;max-height:460px;overflow:auto">
+      <table class="affaire-table"><thead><tr>${cols.map(([c, t]) =>
+        `<th class="sortable ${_sm.tri === c ? 'sorted' : ''}" onclick="_smTrier('${c}')">${t} <span class="sort-icon">${_sm.tri === c ? (_sm.triDesc ? '▼' : '▲') : '↕'}</span></th>`).join('')}</tr></thead>
+      <tbody>${visibles.map(l => `<tr ${l.affaire_id ? `onclick="loadAffaire('${l.affaire_id}')" title="Ouvrir l'affaire"` : 'style="cursor:default"'}>${
+        cols.map(([c]) => `<td>${cell(l, c)}</td>`).join('')}</tr>`).join('')
+        || `<tr><td colspan="${cols.length}" class="sm-vide">Aucun moteur pour ces filtres</td></tr>`}</tbody></table>
+    </div>
+    ${visibles.length < lignes.length ? `<div class="sm-note" style="padding:0 16px">${visibles.length} premiers affichés.
+      <button class="btn btn-ghost btn-xs" onclick="_smSet('tableComplete', true)">Tout afficher</button></div>` : ''}
+  </div>`;
+}
+
+function _smSansMoteur() {
+  const sans = _sm.data.affaires_sans_moteur;
+  if (_sm.parc || !sans.length) return '';
+  return `<details class="panel" style="margin-top:16px;padding:12px 16px">
+    <summary style="cursor:pointer;font-weight:600">⚠ ${_smPluriel(sans.length, 'affaire')} sur ${_sm.data.nb_affaires} sans moteur lié, absente${sans.length > 1 ? 's' : ''} de ces statistiques</summary>
+    <p class="sm-note">Ouvrez l'affaire, onglet « Moteurs liés », puis « + Lier un moteur » pour l'inclure.</p>
+    <div style="display:flex;flex-wrap:wrap;gap:6px">${sans.map(a => `
+      <button class="btn btn-ghost btn-xs" onclick="state.activeTab='moteurs';loadAffaire('${a.affaire_id}')"
+        title="${escHtml([a.client_nom, a.statut].filter(Boolean).join(' · '))}">${escHtml(a.num_affaire)}${a.nom_projet ? ' — ' + escHtml(a.nom_projet) : ''}</button>`).join('')}</div>
+  </details>`;
+}
+
+/* Infobulle des graphiques (souris et clavier) */
+(() => {
+  let bulle = null;
+  const cacher = () => { if (bulle) bulle.style.display = 'none'; };
+  const montrer = e => {
+    const cible = e.target.closest?.('[data-tip]');
+    if (!cible) return cacher();
+    if (!bulle) { bulle = document.createElement('div'); bulle.className = 'sm-bulle'; document.body.appendChild(bulle); }
+    const [tete, ...suite] = cible.dataset.tip.split('\n');
+    const fort = document.createElement('strong');
+    fort.textContent = tete;
+    bulle.replaceChildren(fort, ...suite.map(t => { const d = document.createElement('div'); d.textContent = t; return d; }));
+    bulle.style.display = 'block';
+    const r = cible.getBoundingClientRect(), b = bulle.getBoundingClientRect();
+    bulle.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, r.left + r.width / 2 - b.width / 2)) + 'px';
+    bulle.style.top = (r.top - b.height - 6 > 8 ? r.top - b.height - 6 : r.bottom + 6) + 'px';
+  };
+  document.addEventListener('mouseover', montrer);
+  document.addEventListener('focusin', montrer);
+  document.addEventListener('focusout', cacher);
+  document.addEventListener('click', cacher);
+  document.addEventListener('scroll', cacher, true);
+})();
 
 /* Logo EMS embarqué en base64 (voir shared/logo_data.py — même source, dupliqué
    ici car seul suivi_affaires.html est packagé avec le lanceur EMS_Affaire.exe). */

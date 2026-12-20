@@ -24,6 +24,7 @@ from ..schemas.affaire import (
     AffaireCoutLigneCreate, AffaireCoutLigneUpdate, AffaireCoutLigneOut,
 )
 from ..services.numerotation import next_num_affaire
+from ..services.stats_moteurs import moteurs_par_affaire, reprendre_infos_moteur
 from ..config import settings
 from .interventions import _upsert_contact
 from .fournisseurs import _upsert_fournisseur
@@ -310,6 +311,15 @@ def list_affaires(
     if limit is not None:
         return {"items": items, "total": total}
     return items
+
+
+@router.get("/stats/moteurs",
+            summary="Moteurs liés aux affaires (base des statistiques par marque, modèle…)")
+def stats_moteurs(tout_le_parc: bool = False, db: Session = Depends(get_db)):
+    """Une ligne par moteur lié à une affaire (ou par moteur du Parc), avec les
+    infos du Parc et de l'affaire, plus les affaires sans moteur lié (absentes
+    des statistiques). Lecture seule : calculé à la demande, donc à jour."""
+    return moteurs_par_affaire(db, tout_le_parc)
 
 
 @router.get("/statuts")
@@ -730,6 +740,7 @@ def add_item(affaire_id: str, body: AffaireItemCreate,
         dossier_path=dossier,
         **body.model_dump(),
     )
+    reprendre_infos_moteur(db, it)
     db.add(it)
     db.commit()
     db.refresh(it)
@@ -749,6 +760,7 @@ def update_item(affaire_id: str, item_id: str, body: AffaireItemUpdate,
     for field, val in body.model_dump(exclude_unset=True).items():
         if val is not None:
             setattr(it, field, val)
+    reprendre_infos_moteur(db, it, ancien_num_serie)
     it.version = (it.version or 1) + 1
     db.commit()
     if ancien_num_serie and ancien_num_serie != it.num_serie:

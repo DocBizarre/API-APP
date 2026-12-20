@@ -16,6 +16,7 @@ from .commercial import Commercial
 from .piece_fournisseur import PieceFournisseur
 from .devis import Devis, DevisLigne
 from .navire import Navire
+from .packaging import Packaging, PackagingLigne
 
 __all__ = ["Client", "Moteur", "Intervention",
            "Garantie", "Amelioration", "Technicien",
@@ -23,4 +24,4 @@ __all__ = ["Client", "Moteur", "Intervention",
            "Piece", "Affaire", "AffaireItem", "Contact",
            "BonCommande", "BonCommandeLigne", "ReceptionAchat", "ReceptionAchatLigne",
            "Fournisseur", "Commercial", "PieceFournisseur",
-           "Devis", "DevisLigne", "Navire"]
+           "Devis", "DevisLigne", "Navire", "Packaging", "PackagingLigne"]

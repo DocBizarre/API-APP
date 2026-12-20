@@ -52,6 +52,7 @@ def init_db():
     from .models import commercial  # noqa
     from .models import devis  # noqa
     from .models import navire  # noqa
+    from .models import packaging  # noqa
     Base.metadata.create_all(bind=engine)
 
     # Migrations : ajout de colonnes manquantes sur tables existantes
